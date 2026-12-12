@@ -2,6 +2,8 @@ import type { LocaleMessages } from "../locale";
 
 export default {
   labels: {
+    scrollToolsLeft: "Scroll toolbar left",
+    scrollToolsRight: "Scroll toolbar right",
     invalidFormulaIssue: "Formula cannot be parsed",
     unknownFormulaIssue: "Unknown function or name",
     cyclicFormulaIssue: "Circular dependency",

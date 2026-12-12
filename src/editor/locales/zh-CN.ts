@@ -1,5 +1,7 @@
 export default {
   labels: {
+    scrollToolsLeft: "向左滚动工具栏",
+    scrollToolsRight: "向右滚动工具栏",
     invalidFormulaIssue: "公式无法解析",
     unknownFormulaIssue: "未知函数或名称",
     cyclicFormulaIssue: "循环依赖",

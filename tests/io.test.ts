@@ -148,6 +148,49 @@ it("roundtrips styles, dimensions, formulas, names and dynamic arrays", async ()
   expect(next.sheets[0].meta.frozenRows).toBe(1);
   expect(next.names.AMOUNTS.range).toEqual(parseRange("B2:B3"));
 });
+it("roundtrips far coordinates, styled spill targets and otherwise empty dimension rows", async () => {
+  const model = new WorkbookModel({
+    sheets: [{ name: "Sparse", rows: 1048576, columns: 16384 }],
+  });
+  const sheetId = model.sheets[0].meta.id;
+  model.execute([
+    {
+      type: "setValues",
+      sheetId,
+      range: parseRange("XFD1048576"),
+      values: [["<end> & 'last'"]],
+    },
+    {
+      type: "setValues",
+      sheetId,
+      range: parseRange("A2"),
+      values: [["=SEQUENCE(2,2)"]],
+    },
+    { type: "style", sheetId, range: parseRange("B3"), style: { bold: true } },
+    {
+      type: "dimensions",
+      sheetId,
+      axis: "row",
+      indexes: [0, 2, 100],
+      size: 40,
+      hidden: true,
+    },
+  ]);
+  const { data } = await writeXlsx(model.snapshot());
+  const { snapshot } = await readXlsx(data);
+  const next = new WorkbookModel({ snapshot }),
+    sheet = next.sheets[0];
+  expect(sheet.meta.hiddenRows).toEqual([0, 2, 100]);
+  expect(sheet.meta.rowHeights).toEqual({ 0: 40, 2: 40, 100: 40 });
+  expect(next.region(sheet.meta.id, parseRange("B3")).cells[0]).toMatchObject({
+    value: 4,
+    style: { bold: true },
+    spill: { row: 1, column: 0 },
+  });
+  expect(next.engine.get(sheet.meta.id, keyOf(1048575, 16383))).toBe(
+    "<end> & 'last'",
+  );
+});
 it("requires explicit consent for known file losses", async () => {
   const model = new WorkbookModel();
   model.diagnostics = [

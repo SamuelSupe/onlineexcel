@@ -10,7 +10,7 @@ An embeddable spreadsheet for browser applications, written in TypeScript. Onlin
 
 *The standalone JavaScript example running in Chrome, populated with sample sales data. All processing stays in the browser.*
 
-> This is a 0.1-series spreadsheet library for everyday office workflows. See the [compatibility matrix](docs/compatibility.md) for supported features and limitations. GitHub Release **v0.1.2** includes the October 3, 2026 performance and consistency fixes. Install its archive below to use this version; the npm registry remains at 0.1.1.
+> **v0.1.3** speeds up large range formatting, filtered edits, Worker reads, and CSV imports. It also fixes recalculation when pasted values block a dynamic array. See the [measurements](docs/validation.md) and [compatibility matrix](docs/compatibility.md).
 
 ## Features
 
@@ -27,16 +27,17 @@ Desktop browsers and keyboard/mouse workflows are the primary target. Charts, pi
 
 ## Install
 
-Download `onlineexcel-0.1.2.tgz` from [GitHub Release v0.1.2](https://github.com/SamuelSupe/onlineexcel/releases/tag/v0.1.2), then run:
+Download `onlineexcel-0.1.3.tgz` and `SHA256SUMS` from [GitHub Release v0.1.3](https://github.com/SamuelSupe/onlineexcel/releases/tag/v0.1.3). Run these commands in the directory containing both files.
 
 ```sh
-npm install ./onlineexcel-0.1.2.tgz
+shasum -a 256 -c SHA256SUMS
+npm install ./onlineexcel-0.1.3.tgz
 npx onlineexcel-copy-assets public/onlineexcel
 ```
 
 The package includes ESM, a browser script, a separate Worker, TypeScript declarations, and optional React/Vue entry points. Configure `workerUrl: "/onlineexcel/worker.js"` after copying the assets.
 
-Each release includes `SHA256SUMS` for its downloadable archives. `npm install onlineexcel` currently installs the older npm release, 0.1.1. When upgrading, deploy the main library, Worker, and shared chunks from the same release together; v0.1.2 uses Worker protocol 2.
+The npm registry still serves 0.1.1. To upgrade to 0.1.3, deploy the main library, Worker, and shared chunks together. Worker protocol 2 is unchanged, but the client and Worker check that their library versions match.
 
 ## Embed in an application
 
@@ -159,14 +160,19 @@ npm ci
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173/?locale=en-US`. The demo includes sales data, cross-sheet summaries, dynamic arrays, and a million-cell benchmark generator. Committed edits are saved to local IndexedDB; reopening lets you restore the draft or keep the current workbook. The large-sheet benchmark suspends autosave and preserves the previous draft.
+Open `http://127.0.0.1:5173/?locale=en-US`. The demo includes sales data, cross-sheet summaries, dynamic arrays, and a million-cell benchmark generator. Committed edits are saved to local IndexedDB; reopening lets you restore the draft or keep the current workbook. The large-sheet benchmark opens in a separate tab without autosave, leaving the original workbook and any pending recovery draft untouched. Undo starts with your first edit; loading the sample data does not create undo steps.
 
 ```sh
 npm run check       # Type checking, behavior tests, and library builds
 npm run functions   # Regenerate formula capability documentation
 npm run bench       # Fixed-dataset core and XLSX benchmarks
+npm run qa:serve    # Serve the built package and browser checks after npm run build
 npm pack            # Build an installable package archive
 ```
+
+Open `http://127.0.0.1:5174/qa` in Chrome to run the integration checks. Run the million-cell benchmark before the autosave check and keep the tab visible while measuring frame rates. The demo, browser checks and command-line benchmark share the same data generator.
+
+The QA server listens on loopback by default. When running in a local container, publish `127.0.0.1:5174:5174` and run `OE_QA_HOST=0.0.0.0 npm run qa:serve` inside it. This development server serves files from the checkout.
 
 To open the standalone English example, run `npm run build`, start `npm run dev`, and visit `http://127.0.0.1:5173/examples/vanilla/index.html`. The README screenshots show this example after entering sample sales data through the editor.
 
@@ -178,7 +184,7 @@ Deploy all assets to a same-origin directory accessible to the host. The Worker 
 
 The formula interpreter does not use `eval` or `new Function`. For a strict CSP, use directives such as `script-src 'self'; worker-src 'self'; style-src 'nonce-YOUR_NONCE'` and pass `mountEditor(container, { workbook, styleNonce: 'YOUR_NONCE' })`. Generate a fresh nonce in the host and use the same value in its CSP. Cross-origin isolation and `SharedArrayBuffer` are not required. Development servers may need additional CSP configuration.
 
-Customize the editor through CSS variables: `--oe-accent`, `--oe-accent-soft`, `--oe-border`, `--oe-text`, `--oe-muted`, and `--oe-font`.
+Set `--oe-accent`, `--oe-accent-soft`, `--oe-border`, `--oe-text`, `--oe-muted`, and `--oe-font` on the mounting container to customize the editor. The toolbar adapts to the container width. In a narrow panel, use the arrow buttons or scroll horizontally to reach more commands.
 
 Read-only mode and sheet protection prevent accidental editor changes; the host still controls access and may call write APIs. Unlock input ranges before enabling sheet protection.
 

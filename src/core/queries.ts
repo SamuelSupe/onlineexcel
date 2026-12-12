@@ -1,7 +1,47 @@
 import type { WorkbookModel } from "./model";
-import type { Rect, Scalar } from "./types";
+import type { FilterRule, Rect, Scalar } from "./types";
 import { address, columnOf, contains, keyOf, rowOf } from "./address";
-import { isArray, isError } from "../formula/values";
+import { compare, isArray, isError } from "../formula/values";
+
+export function readableSheet(
+  model: WorkbookModel,
+  sheetId: string,
+  range: Rect,
+) {
+  const sheet = model.sheet(sheetId);
+  model.validateArea(sheet, range);
+  if ((range.r2 - range.r1 + 1) * (range.c2 - range.c1 + 1) > 200_000)
+    throw new Error(
+      "Read regions are limited to 200,000 cells; request chunks",
+    );
+  return sheet;
+}
+
+export interface ValueBlock {
+  revision: number;
+  values: Scalar[];
+}
+
+export function readValues(
+  model: WorkbookModel,
+  sheetId: string,
+  range: Rect,
+): ValueBlock {
+  const sheet = readableSheet(model, sheetId, range);
+  // Send row-major values only. Tall blank ranges otherwise clone a separate
+  // array per empty row, while the client already knows the rectangle's size.
+  const values: Scalar[] = [];
+  let index = 0;
+  for (let r = range.r1; r <= range.r2; r++)
+    for (let c = range.c1; c <= range.c2; c++, index++) {
+      const key = keyOf(r, c);
+      const value = model.engine.cellValue(sheetId, key, sheet.cells.get(key));
+      if (value === null) continue;
+      while (values.length < index) values.push(null);
+      values.push(value);
+    }
+  return { values, revision: model.revision };
+}
 
 function* computedCells(
   model: WorkbookModel,
@@ -9,7 +49,7 @@ function* computedCells(
 ): Generator<[number, Scalar]> {
   const sheet = model.sheet(sheetId);
   for (const [key, cell] of sheet.cells) {
-    const value = model.engine.get(sheetId, key);
+    const value = model.engine.cellValue(sheetId, key, cell);
     if (value !== null || cell.formula) yield [key, value];
     if (!cell.formula) continue;
     const result = model.engine.arrayResult(sheetId, key);
@@ -33,12 +73,103 @@ export const filterText = (value: Scalar): string =>
         : "FALSE"
       : String(value ?? "");
 
+export function filterPredicate(rule: FilterRule): (value: Scalar) => boolean {
+  if (rule.operator === "in") {
+    const allowed = new Set(rule.values.map((value) => value.toLowerCase()));
+    return (value) => allowed.has(filterText(value).toLowerCase());
+  }
+  if (rule.operator === "contains") {
+    const needle = String(rule.value ?? "").toLowerCase();
+    return (value) =>
+      !isError(value) &&
+      String(value ?? "")
+        .toLowerCase()
+        .includes(needle);
+  }
+  return (value) => {
+    if (isError(value)) return false;
+    const order = compare(value, rule.value);
+    switch (rule.operator) {
+      case "eq":
+        return order === 0;
+      case "neq":
+        return order !== 0;
+      case "gt":
+        return order > 0;
+      case "lt":
+        return order < 0;
+      case "gte":
+        return order >= 0;
+      default:
+        return order <= 0;
+    }
+  };
+}
+
+function expandRegion(
+  result: Rect,
+  hasData: (row: boolean, index: number, min: number, max: number) => boolean,
+): Rect {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of ["r1", "r2", "c1", "c2"] as const) {
+      const row = edge[0] === "r",
+        step = edge.endsWith("1") ? -1 : 1;
+      while (
+        hasData(
+          row,
+          result[edge] + step,
+          row ? result.c1 : result.r1,
+          row ? result.c2 : result.r2,
+        )
+      ) {
+        result[edge] += step;
+        changed = true;
+      }
+    }
+  }
+  return result;
+}
+
 export function dataRegion(
   model: WorkbookModel,
   sheetId: string,
   selection: Rect,
 ): Rect {
-  model.validateArea(model.sheet(sheetId), selection);
+  const sheet = model.sheet(sheetId);
+  model.validateArea(sheet, selection);
+  const populated = (r: number, c: number) => {
+    const key = keyOf(r, c),
+      cell = sheet.cells.get(key);
+    if (cell?.formula || cell?.value != null) return true;
+    return (
+      !!model.engine.spillOwner(sheetId, key) &&
+      (!cell || model.engine.get(sheetId, key) !== null)
+    );
+  };
+  // Occupied corners already fit the used bounds. Probe nearby edges first so a
+  // click inside a table does not index unrelated cells on the entire sheet.
+  if (
+    populated(selection.r1, selection.c1) &&
+    populated(selection.r2, selection.c2)
+  ) {
+    let remaining = Math.max(4096, sheet.cells.size);
+    const expanded = expandRegion({ ...selection }, (row, index, min, max) => {
+      if (
+        index < 0 ||
+        index >= (row ? sheet.meta.rowCount : sheet.meta.columnCount)
+      )
+        return false;
+      for (let i = min; i <= max; i++) {
+        if (--remaining < 0) return false;
+        if (row ? populated(index, i) : populated(i, index)) return true;
+      }
+      return false;
+    });
+    if (remaining >= 0) return expanded;
+  }
+  // Sparse or overhanging selections need used bounds and indexed edge checks.
   const rows = new Map<number, number[]>(),
     columns = new Map<number, number[]>();
   let used: Rect | undefined;
@@ -67,7 +198,8 @@ export function dataRegion(
   if (result.r1 > result.r2 || result.c1 > result.c2) return { ...selection };
   for (const index of [rows, columns])
     for (const values of index.values()) values.sort((a, b) => a - b);
-  const has = (values: number[] | undefined, min: number, max: number) => {
+  return expandRegion(result, (row, index, min, max) => {
+    const values = (row ? rows : columns).get(index);
     if (!values) return false;
     let left = 0,
       right = values.length;
@@ -77,26 +209,7 @@ export function dataRegion(
       else right = mid;
     }
     return left < values.length && values[left] <= max;
-  };
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const edge of ["r1", "r2", "c1", "c2"] as const) {
-      const row = edge[0] === "r",
-        step = edge.endsWith("1") ? -1 : 1;
-      while (
-        has(
-          (row ? rows : columns).get(result[edge] + step),
-          row ? result.c1 : result.r1,
-          row ? result.c2 : result.r2,
-        )
-      ) {
-        result[edge] += step;
-        changed = true;
-      }
-    }
-  }
-  return result;
+  });
 }
 
 export function findNext(
@@ -131,12 +244,16 @@ export function distinctValues(
   range: Rect,
   column: number,
 ): { values: string[]; truncated: boolean } {
-  model.validateArea(model.sheet(sheetId), range);
+  const sheet = model.sheet(sheetId);
+  model.validateArea(sheet, range);
   if (!Number.isInteger(column) || !contains(range, range.r1, column))
     throw new Error("Filter column outside range");
   const values = new Map<string, string>();
   for (let r = range.r1 + 1; r <= range.r2; r++) {
-    const value = filterText(model.engine.get(sheetId, keyOf(r, column)));
+    const key = keyOf(r, column);
+    const value = filterText(
+      model.engine.cellValue(sheetId, key, sheet.cells.get(key)),
+    );
     values.set(value.toLowerCase(), value);
     if (values.size > 2000) return { values: [], truncated: true };
   }
@@ -180,8 +297,9 @@ export function navigationTarget(
       c = merge.c1;
     }
     const key = keyOf(r, c);
-    if (sheet.cells.get(key)?.formula) return true;
-    const value = model.engine.get(sheetId, key);
+    const cell = sheet.cells.get(key);
+    if (cell?.formula) return true;
+    const value = model.engine.cellValue(sheetId, key, cell);
     return value !== null && value !== "";
   };
   let current = vertical ? row : column;
@@ -189,12 +307,10 @@ export function navigationTarget(
   if (adjacent !== current) {
     const contiguous = filled(current) && filled(adjacent);
     current = adjacent;
-    if (contiguous) {
-      while (next(current) !== current && filled(next(current)))
-        current = next(current);
-    } else {
-      while (!filled(current) && next(current) !== current)
-        current = next(current);
+    while (contiguous || !filled(current)) {
+      const candidate = next(current);
+      if (candidate === current || (contiguous && !filled(candidate))) break;
+      current = candidate;
     }
   }
   return vertical ? { row: current, column } : { row, column: current };

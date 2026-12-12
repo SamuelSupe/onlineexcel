@@ -4,41 +4,13 @@ import { WorkbookModel } from "../src/core/model";
 import { keyOf, parseRange } from "../src/core/address";
 import { writeModelXlsx } from "../src/io/xlsx-write";
 import { readXlsx } from "../src/io/xlsx-read";
-import type { WorkbookSnapshot } from "../src/core/types";
+import { createBenchmarkSnapshot } from "../demo/workbooks";
 const rowCount = Number(process.env.BENCH_ROWS ?? 100000);
-const cells: WorkbookSnapshot["sheets"][number]["cells"] = [];
-for (let r = 0; r < rowCount; r++)
-  for (let c = 0; c < 10; c++)
-    cells.push([
-      keyOf(r, c),
-      c === 9 && r < rowCount / 2
-        ? { formula: `=SUM(A${r + 1}:I${r + 1})` }
-        : {
-            value: c === 0 ? `ID-${r + 1}` : ((r * 31 + c * 17) % 10000) / 100,
-          },
-    ]);
-const snapshot: WorkbookSnapshot = {
-  version: 1,
-  dateSystem: 1900,
-  styles: [{}],
-  names: {},
-  sheets: [
-    {
-      id: "bench",
-      name: "Benchmark",
-      rowCount,
-      columnCount: 100,
-      cells,
-      rowHeights: {},
-      columnWidths: {},
-      hiddenRows: [],
-      hiddenColumns: [],
-      frozenRows: 1,
-      frozenColumns: 1,
-      merges: [],
-    },
-  ],
-};
+const snapshot = createBenchmarkSnapshot(rowCount, {
+  id: "bench",
+  name: "Benchmark",
+});
+const { cells } = snapshot.sheets[0];
 const started = performance.now();
 const model = new WorkbookModel({ snapshot, historyLimit: 5 });
 const loadMs = performance.now() - started;

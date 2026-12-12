@@ -43,7 +43,6 @@ interface Compiled {
   ast?: AST;
   formula: string;
   dependencies: Dependency[];
-  volatile: boolean;
   custom?: boolean;
 }
 interface Spill {
@@ -178,16 +177,15 @@ export class FormulaEngine {
     }
     const dependencies: Dependency[] = [];
     if (ast) this.dependency(ast, sheetId, dependencies);
+    const volatile = /\b(?:NOW|TODAY|RAND|RANDBETWEEN)\s*\(/i.test(formula);
     this.compiled.set(owner, {
       ast,
       custom: ast ? usesCustomFunction(ast) : false,
       formula,
       dependencies,
-      volatile: /\b(?:NOW|TODAY|RAND|RANDBETWEEN)\s*\(/i.test(formula),
     });
     this.dirty.add(owner);
-    if (/\b(?:NOW|TODAY|RAND|RANDBETWEEN)\s*\(/i.test(formula))
-      this.volatileCells.add(owner);
+    if (volatile) this.volatileCells.add(owner);
     for (const { sheetId: sid, range } of dependencies) {
       if (range.r1 === range.r2 && range.c1 === range.c2) {
         const id = this.id(sid, keyOf(range.r1, range.c1));
@@ -200,42 +198,61 @@ export class FormulaEngine {
           const index = this.rangeDependents.get(sid)!;
           if (!index.has(bucket)) index.set(bucket, new Map());
           const owners = index.get(bucket)!;
-          owners.set(owner, [...(owners.get(owner) ?? []), range]);
+          const ranges = owners.get(owner);
+          if (ranges) ranges.push(range);
+          else owners.set(owner, [range]);
         }
       }
     }
+  }
+  /** Bulk value writes leave the dependency graph intact. Seed the existing
+   * traversal with formulas that read the changed rectangles. */
+  invalidateRanges(ranges: ReadonlyMap<string, Rect>): void {
+    const affected = new Set<string>();
+    const touched = ({ sheetId, range }: Dependency) => {
+      const changed = ranges.get(sheetId);
+      return changed && intersects(changed, range);
+    };
+    for (const [id, formula] of this.compiled)
+      if (formula.dependencies.some(touched)) affected.add(id);
+    for (const [id, spill] of this.spillAreas)
+      if (touched(spill)) affected.add(id);
+    this.invalidateIds(affected);
   }
   invalidate(
     changes: Iterable<{ sheetId: string; key: number }>,
     includeVolatile = true,
   ): void {
-    const queue: string[] = [],
-      seen = new Set<string>();
-    const add = (id: string) => {
-      if (!seen.has(id)) {
-        seen.add(id);
-        queue.push(id);
-      }
-    };
-    for (const change of changes) add(this.id(change.sheetId, change.key));
-    if (includeVolatile) for (const id of this.volatileCells) add(id);
-    for (const id of this.blockedSpills) add(id);
-    for (let i = 0; i < queue.length; i++) {
-      const id = queue[i];
+    const affected = new Set<string>();
+    for (const change of changes) {
+      const id = this.id(change.sheetId, change.key);
+      affected.add(id);
+      // A paste can keep the anchor formula but overwrite one of its outputs.
+      const spill = this.spillCells.get(id);
+      if (spill) affected.add(spill.owner);
+    }
+    this.invalidateIds(affected, includeVolatile);
+  }
+  private invalidateIds(affected: Set<string>, includeVolatile = true): void {
+    if (includeVolatile) for (const id of this.volatileCells) affected.add(id);
+    for (const id of this.blockedSpills) affected.add(id);
+    // Set iteration visits dependents appended during traversal only once.
+    for (const id of affected) {
       this.cache.delete(id);
       if (this.compiled.has(id)) this.dirty.add(id);
-      for (const spill of this.pendingSpillKeys.get(id) ?? []) add(spill);
+      for (const spill of this.pendingSpillKeys.get(id) ?? [])
+        affected.add(spill);
       const previousSpill = this.spillKeys.get(id);
       if (previousSpill?.length) this.pendingSpillKeys.set(id, previousSpill);
       for (const spill of previousSpill ?? []) {
         const previous = this.spillCells.get(spill);
         if (previous) this.pendingSpills.set(spill, previous);
         this.spillCells.delete(spill);
-        add(spill);
+        affected.add(spill);
       }
       this.spillKeys.delete(id);
       this.spillAreas.delete(id);
-      for (const owner of this.dependents.get(id) ?? []) add(owner);
+      for (const owner of this.dependents.get(id) ?? []) affected.add(owner);
       const [sid, key] = this.split(id),
         row = rowOf(key),
         col = columnOf(key);
@@ -244,7 +261,8 @@ export class FormulaEngine {
         for (const [owner, ranges] of this.rangeDependents
           .get(sid)
           ?.get(bucket) ?? [])
-          if (ranges.some((range) => contains(range, row, col))) add(owner);
+          if (ranges.some((range) => contains(range, row, col)))
+            affected.add(owner);
     }
     this.now = new Date();
   }
@@ -257,16 +275,12 @@ export class FormulaEngine {
     for (let pass = 0; pass < Math.max(32, this.compiled.size + 1); pass++) {
       for (const id of this.calculationOrder()) {
         const [sid, key] = this.split(id);
-        this.get(sid, key);
+        this.formulaValue(sid, key, id);
         yield;
       }
       if (!this.newSpillCells.size) return;
-      const changed = [...this.newSpillCells].map((id) => {
-        const [sheetId, key] = this.split(id);
-        return { sheetId, key };
-      });
+      this.invalidateIds(this.newSpillCells, false);
       this.newSpillCells.clear();
-      this.invalidate(changed, false);
     }
     for (const id of this.dirty) {
       this.cache.set(id, error("#CALC!"));
@@ -321,6 +335,11 @@ export class FormulaEngine {
     }
   }
   private *calculationOrder(): Generator<string> {
+    if (this.dirty.size === 1) {
+      // A lone dirty formula has no other dirty prerequisites to order.
+      yield* this.dirty;
+      return;
+    }
     const seen = new Set<string>();
     for (const root of this.dirty) {
       if (seen.has(root) || this.cache.has(root)) continue;
@@ -356,6 +375,7 @@ export class FormulaEngine {
     sheetId: string,
     key: number,
   ): { row: number; column: number } | undefined {
+    if (!this.spillCells.size) return;
     const spill = this.spillCells.get(this.id(sheetId, key));
     if (!spill) return;
     const [, anchor] = this.split(spill.owner);
@@ -367,7 +387,9 @@ export class FormulaEngine {
         yield spill.range;
   }
   get(sheetId: string, key: number): Scalar {
-    const raw = this.host.cell(sheetId, key);
+    return this.cellValue(sheetId, key, this.host.cell(sheetId, key));
+  }
+  cellValue(sheetId: string, key: number, raw: Cell | undefined): Scalar {
     if (!raw?.formula && !this.spillCells.size && !this.pendingSpills.size)
       return raw?.value ?? null;
     const id = this.id(sheetId, key);
@@ -381,8 +403,12 @@ export class FormulaEngine {
       }
       return this.spillCells.get(id)?.value ?? raw?.value ?? null;
     }
+    return this.formulaValue(sheetId, key, id);
+  }
+  private formulaValue(sheetId: string, key: number, id: string): Scalar {
     if (this.visiting.has(id)) return error("#CYCLE!");
-    if (this.cache.has(id)) return scalar(this.cache.get(id)!);
+    const cached = this.cache.get(id);
+    if (cached !== undefined) return scalar(cached);
     if (this.visiting.size) throw new PendingCalculation(sheetId, key);
     const stack = [{ sheetId, key, id }];
     this.visiting.add(id);
@@ -390,7 +416,7 @@ export class FormulaEngine {
       while (stack.length) {
         const frame = stack[stack.length - 1];
         try {
-          this.calculateCell(frame.sheetId, frame.key);
+          this.calculateCell(frame.sheetId, frame.key, frame.id);
           this.visiting.delete(frame.id);
           stack.pop();
         } catch (e) {
@@ -405,11 +431,12 @@ export class FormulaEngine {
     }
     return scalar(this.cache.get(id)!);
   }
-  private calculateCell(sheetId: string, key: number): void {
-    const id = this.id(sheetId, key),
-      raw = this.host.cell(sheetId, key)!;
-    if (!this.compiled.has(id)) this.updateFormula(sheetId, key, raw.formula);
-    const compiled = this.compiled.get(id)!;
+  private calculateCell(sheetId: string, key: number, id: string): void {
+    let compiled = this.compiled.get(id);
+    if (!compiled) {
+      this.updateFormula(sheetId, key, this.host.cell(sheetId, key)!.formula);
+      compiled = this.compiled.get(id)!;
+    }
     let result: Value;
     try {
       result = compiled.ast
@@ -587,16 +614,22 @@ export class FormulaEngine {
       const [sid, key] = this.split(owner);
       this.get(sid, key);
     }
-    const keys = new Set<number>();
+    const keys: number[] = [];
     for (const [key, cell] of this.host.cells!(sheetId, rect))
       if (cell.formula || (cell.value !== undefined && cell.value !== null))
-        keys.add(key);
+        keys.push(key);
     for (const [id] of this.spillCells) {
       const [sid, key] = this.split(id);
       if (sid === sheetId && contains(rect, rowOf(key), columnOf(key)))
-        keys.add(key);
+        keys.push(key);
     }
-    for (const key of [...keys].sort((a, b) => a - b)) {
+    // Sorting first lets us skip duplicates without holding a second index
+    // for every cell in a large range.
+    keys.sort((a, b) => a - b);
+    let previous = -1;
+    for (const key of keys) {
+      if (key === previous) continue;
+      previous = key;
       const value = this.get(sheetId, key);
       if (value !== null)
         yield [rowOf(key) - rect.r1, columnOf(key) - rect.c1, value];

@@ -1,6 +1,6 @@
 {
   "name": "onlineexcel",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Embeddable browser spreadsheet with a self-contained calculation engine",
   "repository": {
     "type": "git",

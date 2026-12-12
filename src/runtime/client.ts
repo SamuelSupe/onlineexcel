@@ -1,6 +1,7 @@
 import {
   writeRecords,
   readRecords,
+  readValueRows,
   readChunks,
   writeChunks,
   type RecordColumn,
@@ -23,6 +24,7 @@ import type {
   ProgressEvent,
   Rect,
   Region,
+  Scalar,
   SortKey,
   WorkbookSnapshot,
 } from "../core/types";
@@ -247,18 +249,8 @@ export class Workbook {
   async getRegion(sheetId: string, range: string | Rect): Promise<Region> {
     return this.request("region", { sheetId, range: parseRange(range) });
   }
-  async getValues(
-    sheetId: string,
-    range: string | Rect,
-  ): Promise<import("../core/types").Scalar[][]> {
-    const result = await this.getRegion(sheetId, range),
-      r = result.range;
-    const values = Array.from({ length: r.r2 - r.r1 + 1 }, () =>
-      Array(r.c2 - r.c1 + 1).fill(null),
-    );
-    for (const cell of result.cells)
-      values[cell.row - r.r1][cell.column - r.c1] = cell.value;
-    return values;
+  async getValues(sheetId: string, range: string | Rect): Promise<Scalar[][]> {
+    return (await readValueRows(this, sheetId, parseRange(range))).rows;
   }
   async transaction(
     commands: Command[],

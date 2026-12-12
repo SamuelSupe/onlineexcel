@@ -133,6 +133,8 @@ export function pasteCells(
         );
     }
   if (mode === "all") {
+    if (merged.length || command.merges?.length)
+      model.rebuildAfterTransaction();
     model.touchMeta(sheet);
     sheet.meta.merges = sheet.meta.merges.filter((m) => !merged.includes(m));
     for (const merge of command.merges ?? []) {

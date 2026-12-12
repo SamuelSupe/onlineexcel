@@ -40,12 +40,114 @@ export async function officeChecks(
       }
       throw new Error("Dialog did not commit a change");
     };
+    const historyDisabled = () =>
+      ["undo", "redo"].map(
+        (name) =>
+          root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!
+            .disabled,
+      );
+    tab("data");
+    tab("home");
+    equal(
+      historyDisabled(),
+      [true, true],
+      "Changing tabs keeps empty history disabled",
+    );
+    host.style.width = "390px";
+    host.style.setProperty("--oe-accent", "#3155a7");
+    editor.resize();
+    const menu = root.querySelector<HTMLElement>(".menubar")!;
+    equal(
+      menu.scrollWidth <= menu.clientWidth,
+      true,
+      "Embedded menu fits a narrow host on a wide page",
+    );
+    const ribbon = root.querySelector<HTMLElement>(".toolbar")!;
+    const [back, forward] =
+      root.querySelectorAll<HTMLButtonElement>(".toolbar-nav");
+    equal(
+      [back.hidden, forward.hidden],
+      [true, false],
+      "Narrow ribbons expose the direction with more tools",
+    );
+    forward.click();
+    await waitUntil(() => !back.hidden);
+    equal(
+      ribbon.scrollLeft > 0,
+      true,
+      "Toolbar navigation reveals offscreen tools",
+    );
+    back.click();
+    await waitUntil(() => back.hidden);
+    equal(
+      getComputedStyle(menu.querySelector(".primary")!).backgroundColor,
+      "rgb(49, 85, 167)",
+      "The editor inherits its accent from the mounting container",
+    );
+    host.style.width = "1250px";
+    editor.resize();
+    equal(
+      ribbon.scrollWidth <= ribbon.clientWidth,
+      true,
+      "Desktop Home fits English tools including Find",
+    );
+    host.style.removeProperty("width");
+    host.style.removeProperty("--oe-accent");
+    editor.resize();
     await book.setValues(id, "A1:C4", [
       ["Name", "Team", "Score"],
       ["Zoe", "B", 20],
       ["Amy", "A", 30],
       ["Amy", "A", 10],
     ]);
+    await editor.select(id, "C2");
+    tab("data");
+    tab("home");
+    equal(
+      historyDisabled(),
+      [false, true],
+      "Home restores the latest undo and redo availability",
+    );
+    equal(
+      root.querySelector('[data-action="right"]')!.getAttribute("aria-pressed"),
+      "true",
+      "The toolbar follows the grid's default numeric alignment",
+    );
+    await editor.select(id, "A1");
+
+    // Hold a real Worker read until after a rapid scroll back into the cached area.
+    const scroller = root.querySelector<HTMLElement>(".scroll")!;
+    const getRegion = book.getRegion;
+    let reads = 0,
+      release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    book.getRegion = async function (sheetId, range) {
+      reads++;
+      const result = await getRegion.call(this, sheetId, range);
+      await gate;
+      return result;
+    };
+    try {
+      scroller.scrollTop = 4000;
+      scroller.dispatchEvent(new Event("scroll"));
+      editor.resize();
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+      await book.getMetadata();
+      release();
+      await new Promise(requestAnimationFrame);
+      await editor.select(id, "A2");
+      equal(
+        reads,
+        1,
+        "Repeated viewport reads coalesce and late results preserve the current view",
+      );
+    } finally {
+      release();
+      book.getRegion = getRegion;
+    }
     await editor.select(id, "A1");
     tab("data");
     await open("sort");
@@ -79,6 +181,13 @@ export async function officeChecks(
       "Sorting is one undo transaction",
     );
     await editor.select(id, "A1:C4");
+    tab("home");
+    equal(
+      historyDisabled(),
+      [false, false],
+      "Undo re-enables redo when returning to Home",
+    );
+    tab("data");
     await open("filter");
     const filterColumn = form().querySelector("select")!;
     await waitUntil(() => !filterColumn.disabled);
@@ -293,6 +402,32 @@ export async function officeChecks(
       "Internal paste compacts visible copied rows",
     );
     await book.filter(id, undefined, []);
+    const literal = '<b>units & "tax"</b>\nunit\tprice';
+    await book.setValues(id, "H8", [[literal]]);
+    await editor.select(id, "H8");
+    const raw = new DataTransfer();
+    grid.focus();
+    grid.dispatchEvent(
+      new ClipboardEvent("copy", {
+        bubbles: true,
+        composed: true,
+        clipboardData: raw,
+      }),
+    );
+    const table = new DOMParser().parseFromString(
+      raw.getData("text/html"),
+      "text/html",
+    );
+    equal(
+      table.querySelector("td")!.textContent,
+      literal,
+      "HTML copy preserves literal markup and whitespace",
+    );
+    equal(
+      raw.getData("text/plain"),
+      '"' + literal.replaceAll('"', '""') + '"',
+      "TSV copy quotes embedded tabs, line breaks and quotes",
+    );
     await book.importCsv("Code,Rate,Date\n00123,25%,2026-09-20", {
       sheetId: id,
       start: "H10",

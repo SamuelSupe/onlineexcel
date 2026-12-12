@@ -7,15 +7,20 @@ export interface XmlNode {
   children: XmlNode[];
   text: string;
 }
-export const xmlEscape = (text: unknown): string =>
-  String(text ?? "")
+export const xmlEscape = (text: unknown): string => {
+  if (typeof text === "number") return String(text);
+  const value = String(text ?? "");
+  if (!/[\x00-\x08\x0b\x0c\x0e-\x1f&<>"']/.test(value)) return value;
+  return value
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
-export const local = (name: string): string => name.split(":").pop()!;
+};
+export const local = (name: string): string =>
+  name.slice(name.lastIndexOf(":") + 1);
 export function xmlParser(handlers: {
   open?: (name: string, attrs: XmlAttributes) => void;
   close?: (name: string) => void;

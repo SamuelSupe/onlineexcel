@@ -2,6 +2,8 @@ import type { LocaleMessages } from "../locale";
 
 export default {
   labels: {
+    scrollToolsLeft: "도구 모음을 왼쪽으로 스크롤",
+    scrollToolsRight: "도구 모음을 오른쪽으로 스크롤",
     invalidFormulaIssue: "수식을 해석할 수 없습니다",
     unknownFormulaIssue: "알 수 없는 함수 또는 이름",
     cyclicFormulaIssue: "순환 참조",

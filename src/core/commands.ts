@@ -2,7 +2,7 @@ import { sheetCommand } from "./sheet-commands";
 import { checkProtection, checkMergedWrite } from "./rules";
 import type { WorkbookModel } from "./model";
 import type { Command } from "./types";
-import { keyOf, contains, rowOf, columnOf, intersects } from "./address";
+import { keyOf, rowOf, columnOf, intersects } from "./address";
 import { mapReferences, parseFormula, printFormula } from "../formula/parser";
 import { executeStructural } from "./structural";
 export const validName = (name: string): boolean =>
@@ -281,9 +281,8 @@ export function executeCommand(
         if (sheet.meta.merges.some((m) => intersects(m, command.range)))
           throw new Error("Overlapping merged cells");
         model.ensureWritable(sheet, command.range);
-        for (const [key, cell] of sheet.cells)
+        for (const [key, cell] of model.cellsInRange(sheet, command.range))
           if (
-            contains(command.range, rowOf(key), columnOf(key)) &&
             key !== keyOf(command.range.r1, command.range.c1) &&
             (cell.formula || (cell.value !== undefined && cell.value !== null))
           )

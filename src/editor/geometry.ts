@@ -10,11 +10,12 @@ export class Axis {
     hidden: number[],
     defaultSize: number,
   ) {
-    const set = new Set(hidden);
     this.offsets = new Float64Array(count + 1);
-    for (let i = 0; i < count; i++)
-      this.offsets[i + 1] =
-        this.offsets[i] + (set.has(i) ? 0 : (sizes[i] ?? defaultSize));
+    this.offsets.fill(defaultSize, 1);
+    for (const [index, size] of Object.entries(sizes))
+      this.offsets[Number(index) + 1] = size;
+    for (const index of hidden) this.offsets[index + 1] = 0;
+    for (let i = 1; i <= count; i++) this.offsets[i] += this.offsets[i - 1];
   }
   get total(): number {
     return this.offsets[this.count];
@@ -32,6 +33,12 @@ export class Axis {
     }
     return Math.min(this.count - 1, lo);
   }
+  visibleIndices(start: number, end: number, limit = Infinity): number[] {
+    const result: number[] = [];
+    for (let i = start; i <= end && result.length < limit; i++)
+      if (this.size(i)) result.push(i);
+    return result;
+  }
   visible(
     scroll: number,
     available: number,
@@ -44,26 +51,37 @@ export class Axis {
         frozen: boolean;
       }[] = [],
       boundary = this.offsets[frozen];
-    for (let i = 0; i < frozen && this.offsets[i] < available; i++)
-      if (this.size(i))
+    const append = (
+      first: number,
+      end: number,
+      offset: number,
+      fixed: boolean,
+    ) => {
+      for (
+        let i = first;
+        i < end && this.offsets[i] - offset < available;
+        i++
+      ) {
+        if (!this.size(i)) {
+          // Equal offsets represent a run of filtered or hidden cells.
+          i = this.at(this.offsets[i]);
+          if (i >= end || !this.size(i)) break;
+        }
         cells.push({
           index: i,
-          start: this.offsets[i],
+          start: this.offsets[i] - offset,
           size: this.size(i),
-          frozen: true,
+          frozen: fixed,
         });
-    for (
-      let i = Math.max(frozen, this.at(scroll + boundary));
-      i < this.count && this.offsets[i] - scroll < available;
-      i++
-    )
-      if (this.size(i))
-        cells.push({
-          index: i,
-          start: this.offsets[i] - scroll,
-          size: this.size(i),
-          frozen: false,
-        });
+      }
+    };
+    append(0, frozen, 0, true);
+    append(
+      Math.max(frozen, this.at(scroll + boundary)),
+      this.count,
+      scroll,
+      false,
+    );
     return cells;
   }
 }

@@ -1,10 +1,65 @@
 import type * as Library from "../src/index";
+import { seedDemoWorkbook } from "./workbooks";
 
 export async function productChecks(
   library: typeof Library,
   equal: (actual: unknown, expected: unknown, label: string) => void,
   waitUntil: (predicate: () => boolean) => Promise<void>,
 ) {
+  const demoBook = await library.createWorkbook({
+    sheets: [{ name: "销售明细" }, { name: "分析看板" }, { name: "使用说明" }],
+  });
+  try {
+    const { sales, summary, guide } = await seedDemoWorkbook(demoBook);
+    const initial = await demoBook.exportJSON();
+    equal(
+      (await demoBook.getMetadata()).canUndo,
+      false,
+      "Demo opens with empty undo history",
+    );
+    await demoBook.undo();
+    equal(
+      await demoBook.exportJSON(),
+      initial,
+      "Undo cannot remove demo sample data or formatting",
+    );
+    equal(
+      (await demoBook.getRegion(guide, "A1")).cells[0].style.bold,
+      true,
+      "Demo guide retains its initial formatting",
+    );
+    const total = (await demoBook.getValues(summary, "B3"))[0][0] as number;
+    await demoBook.setValues(sales, "E2", [[20]]);
+    equal(
+      await demoBook.getValues(sales, "G2"),
+      [[25600]],
+      "Demo edit recalculates sales formula",
+    );
+    equal(
+      await demoBook.getValues(summary, "B3"),
+      [[total + 12800]],
+      "Demo edit recalculates cross-sheet summary",
+    );
+    await demoBook.undo();
+    equal(
+      await demoBook.getValues(sales, "G2"),
+      [[12800]],
+      "First demo undo reverts only the user's edit",
+    );
+    equal(
+      (await demoBook.getMetadata()).canUndo,
+      false,
+      "Demo undo stops at the opening document",
+    );
+    await demoBook.redo();
+    equal(
+      await demoBook.getValues(sales, "G2"),
+      [[25600]],
+      "Demo redo restores the user's edit",
+    );
+  } finally {
+    await demoBook.dispose();
+  }
   const book = await library.createWorkbook({
     sheets: [{ name: "Product", rows: 100, columns: 20 }],
   });

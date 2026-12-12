@@ -1,0 +1,630 @@
+{
+  "date": "2026-12-12",
+  "status": "Measured before the 0.1.3 version bump. Both builds identified as 0.1.2.",
+  "baseline": "Working tree at start (9ccf511 plus existing demo and documentation changes)",
+  "optimized": "Local working tree after optimization, library 0.1.2, protocol 2",
+  "environment": {
+    "platform": "linux",
+    "arch": "arm64",
+    "node": "v24.21.0",
+    "runtime": "OrbStack",
+    "contention": "Shared machine. Other workloads ran during sampling. Browser checks overlapped part of the process comparison."
+  },
+  "dataset": {
+    "rows": 100000,
+    "columns": 100,
+    "populated": 1000000,
+    "formulas": 50000
+  },
+  "verification": {
+    "behaviorTests": {
+      "model": 45,
+      "formula": 161,
+      "runtime": 19,
+      "io": 14
+    },
+    "openpyxl": "3.1.5",
+    "protocol2Combinations": 4,
+    "additionalChecks": {
+      "aggregateComparisons": 84000,
+      "geometryScenarios": 3000,
+      "visibleCoordinates": 695378,
+      "regionSelections": 10000,
+      "sortAndUndo": 200,
+      "mixedBulkStates": 48,
+      "filterStates": 1430,
+      "directionalJumps": 5720
+    }
+  },
+  "browser": {
+    "browser": "Chrome 159 on macOS",
+    "pages": [
+      "/qa",
+      "/.cache/sdk-example/dist/index.html"
+    ],
+    "canvasCssPx": {
+      "width": 1237,
+      "height": 489,
+      "dpr": 2
+    },
+    "integrationChecks": 182,
+    "windowErrors": 0,
+    "consoleErrors": 0,
+    "consoleWarnings": 0,
+    "samplesPerCompletedRun": {
+      "edit": 30,
+      "filteredEdit": 30,
+      "scroll": 180,
+      "formattedScroll": 180
+    },
+    "autosaveEditSamplesPerRun": 20,
+    "gates": {
+      "maxEditP95Ms": 100,
+      "minScrollFps": 50
+    },
+    "runs": [
+      {
+        "result": "target not met",
+        "loadMs": 10247.5,
+        "editP50Ms": 15.8,
+        "editP95Ms": 26.5,
+        "filteredEditP95Ms": 25,
+        "scrollFps": 120,
+        "formattedScrollFps": 33.5,
+        "frameP95Ms": 9.3,
+        "read200kMs": 61.3,
+        "windowErrors": 0,
+        "note": "Active browser window changed during observation. Causality unconfirmed."
+      },
+      {
+        "result": "incomplete",
+        "note": "No completed load result was observable before reloading the QA page. Excluded from timing summaries."
+      },
+      {
+        "result": "passed",
+        "loadMs": 1183.9,
+        "editP50Ms": 16,
+        "editP95Ms": 16.9,
+        "filteredEditP95Ms": 21.8,
+        "scrollFps": 120.3,
+        "formattedScrollFps": 120.8,
+        "frameP95Ms": 9.2,
+        "read200kMs": 56.3,
+        "autosaveEditP95Ms": 58.2,
+        "windowErrors": 0
+      },
+      {
+        "result": "passed",
+        "loadMs": 1205,
+        "editP50Ms": 16.1,
+        "editP95Ms": 17,
+        "filteredEditP95Ms": 17.7,
+        "scrollFps": 120,
+        "formattedScrollFps": 119.9,
+        "frameP95Ms": 9.2,
+        "read200kMs": 45.2,
+        "autosaveEditP95Ms": 33.9,
+        "windowErrors": 0
+      }
+    ],
+    "installedExample": {
+      "strictCsp": true,
+      "frameworks": [
+        "JavaScript",
+        "React StrictMode",
+        "Vue"
+      ],
+      "integration": "passed"
+    }
+  },
+  "packageSizes": {
+    "installedExample": {
+      "baseline": {
+        "dependencies": {
+          "vite": "7.3.8",
+          "react": "19.3.1",
+          "react-dom": "19.3.1",
+          "vue": "3.5.47"
+        },
+        "entryBytes": 506602,
+        "entryGzipBytes": 170699,
+        "allScriptsExceptWorkerBytes": 506602,
+        "workerBytes": 16886
+      },
+      "optimized": {
+        "dependencies": {
+          "vite": "7.3.8",
+          "react": "19.3.1",
+          "react-dom": "19.3.1",
+          "vue": "3.5.47"
+        },
+        "entryBytes": 220304,
+        "entryGzipBytes": 75966,
+        "allScriptsExceptWorkerBytes": 513179,
+        "workerBytes": 16970
+      }
+    },
+    "libraryIife": {
+      "baseline": {
+        "bytes": 384457,
+        "gzipBytes": 92132
+      },
+      "optimized": {
+        "bytes": 391120,
+        "gzipBytes": 93845
+      }
+    }
+  },
+  "methods": {
+    "runs": "Each entry uses a fresh process per benchmark group. Two runs per version in ABBA order. Times in milliseconds except as labeled. Arrays preserve collection order.",
+    "benchmark": "npm run bench. Model with historyLimit 5, 50 edits, five undos and redos, dependency rebuild, recalculate, descending B sort, XLSX export and reimport. Peak RSS is per process.",
+    "operationsMs": "Three 100k-cell format changes, undos and redos. Region from B2. Filter B >= 50 and 25 edits of B1000. Same-process Worker CSV queue without structured clone. 10x10 range export and typed 20k-row two-column import.",
+    "workerThreadMs": "Node worker_threads, actual postMessage, 300k declared rows with only 100k populated. One warmup per operation. A1:J20000, N1:W20000, A1:A100000, S1:S200000, A1:J5000 records in 1000-row chunks.",
+    "filterComparisonMs": "20 alternating rounds per version. Initial B >= 50, replace with B >= 25, refresh, batch edits, A membership list and substring filters.",
+    "calculationMs": "Eight alternating pairs on the same generated snapshot. GC before creating each model. Rebuild and recalculate follow immediately.",
+    "warmRecalculation": "One warmup per model, eight alternating rounds per version. Rebuild and force GC before measuring recalculate. CPU time is for the main thread.",
+    "singleEdit": "100 warmup and 2000 measured iterations per model. Edit one B-column input in consecutive rows and verify the dependent SUM after each change, undo, and redo.",
+    "aggregation": "Six alternating pairs on B1:I100000. Heap delta is heapUsed just after operation minus heapUsed immediately after GC before the write.",
+    "sameFile": "Read one identical unsorted XLSX, build model, sort all populated rows by B descending, export. CPU time is user + system process time. partsSha256 hashes JSON of sorted [part name, SHA-256 of uncompressed content] pairs.",
+    "fileMemory": "Independent processes reading the same unsorted file, historyLimit 0. GC before measuring the parsed snapshot and again with both snapshot and model retained.",
+    "history": "Separate fresh processes, blank A1:J100000. Set bold on and then off with both undo entries retained. Sample heapUsed after GC and check undo and redo."
+  },
+  "runs": [
+    {
+      "version": "baseline",
+      "benchmark": {
+        "timestamp": "2026-12-12T09:30:17.617Z",
+        "loadMs": 2624.515,
+        "editP50Ms": 0.153,
+        "editP95Ms": 2.764,
+        "undoP95Ms": 1.518,
+        "redoP95Ms": 0.279,
+        "dependencyRebuildMs": 712.324,
+        "fullRecalculateMs": 1094.918,
+        "sortMs": 8769.089,
+        "exportMs": 5897.415,
+        "importMs": 8759.234,
+        "importCalculateMs": 4117.35,
+        "xlsxBytes": 4285289,
+        "importedCells": 1000000,
+        "peakRssMiB": 1916.844
+      },
+      "operationsMs": {
+        "load": [3340.243],
+        "style": [1880.876, 2330.571, 2361.79],
+        "undoStyle": [2693.428, 2895.551, 1267.326],
+        "redoStyle": [2204.161, 1676.651, 1297.597],
+        "region": [801.964, 741.266, 842.344],
+        "filter": [77.845],
+        "filterEdit": [7.014, 9.847, 12.366, 6.426, 4.255, 5.096, 5.375, 4.531, 3.682, 4.009, 5.212, 5.537, 4.647, 5.032, 5.308, 4.216, 4.024, 10.857, 4.021, 3.986, 4.023, 5.276, 4.582, 4.196, 4.893],
+        "csvRange": [213.396, 139.837, 144.462, 132.477, 176.519],
+        "csvImport": [2392.635, 2253.228, 2209.013]
+      },
+      "workerThreadMs": {
+        "dense200k": [432.67, 433.06, 502.92, 560.71, 615.83],
+        "blank200k": [164.65, 124.36, 125.32, 142.62, 140.32],
+        "narrow100k": [247.58, 205.54, 187.53, 208.84, 183.39],
+        "blankColumn200k": [151.85, 175.81, 160.13],
+        "records50k": [126.3, 129.33, 160.42, 117.17, 104.93]
+      }
+    },
+    {
+      "version": "optimized",
+      "benchmark": {
+        "timestamp": "2026-12-12T09:31:06.273Z",
+        "loadMs": 3286.571,
+        "editP50Ms": 0.154,
+        "editP95Ms": 4.643,
+        "undoP95Ms": 1.185,
+        "redoP95Ms": 0.264,
+        "dependencyRebuildMs": 757.944,
+        "fullRecalculateMs": 961.26,
+        "sortMs": 4788.989,
+        "exportMs": 5453.716,
+        "importMs": 6518.755,
+        "importCalculateMs": 3397.647,
+        "xlsxBytes": 4285289,
+        "importedCells": 1000000,
+        "peakRssMiB": 1813.836
+      },
+      "operationsMs": {
+        "load": [4007.502],
+        "style": [162.032, 150.55, 143.009],
+        "undoStyle": [59.935, 81.782, 52.471],
+        "redoStyle": [134.23, 57.65, 58.808],
+        "region": [105.696, 139.043, 259.54],
+        "filter": [75.177],
+        "filterEdit": [6.027, 6.762, 0.195, 0.209, 0.279, 0.17, 0.156, 0.246, 0.266, 0.291, 0.206, 15.446, 0.556, 0.3, 0.21, 0.141, 20.165, 0.131, 0.109, 0.076, 0.072, 0.089, 0.087, 0.062, 0.07],
+        "csvRange": [15.95, 15.505, 2.661, 5.684, 2.172],
+        "csvImport": [539.338, 401.351, 163.104]
+      },
+      "workerThreadMs": {
+        "dense200k": [115.55, 132.37, 145.4, 130.47, 159.94],
+        "blank200k": [56.15, 45.2, 56.55, 38.33, 40.34],
+        "narrow100k": [40.84, 40.36, 47.43, 36.34, 35.08],
+        "blankColumn200k": [68.82, 67.6, 64.27],
+        "records50k": [42.29, 50.07, 45.95, 39.24, 39.28]
+      }
+    },
+    {
+      "version": "optimized",
+      "benchmark": {
+        "timestamp": "2026-12-12T09:31:51.821Z",
+        "loadMs": 3678.398,
+        "editP50Ms": 0.152,
+        "editP95Ms": 3.064,
+        "undoP95Ms": 1.583,
+        "redoP95Ms": 0.72,
+        "dependencyRebuildMs": 1661.747,
+        "fullRecalculateMs": 1191.693,
+        "sortMs": 5649.382,
+        "exportMs": 6311.259,
+        "importMs": 6784.936,
+        "importCalculateMs": 3229.216,
+        "xlsxBytes": 4285289,
+        "importedCells": 1000000,
+        "peakRssMiB": 1745.793
+      },
+      "operationsMs": {
+        "load": [2591.064],
+        "style": [128.868, 147.402, 102.232],
+        "undoStyle": [75.377, 53.531, 65.516],
+        "redoStyle": [98.109, 76.653, 64.35],
+        "region": [70.808, 125.708, 133.602],
+        "filter": [74.822],
+        "filterEdit": [11.191, 0.446, 0.176, 0.157, 0.161, 0.134, 0.172, 0.17, 0.172, 0.145, 0.128, 0.122, 0.135, 0.134, 0.143, 0.111, 15.513, 0.16, 0.136, 0.11, 0.148, 0.132, 0.125, 0.092, 0.119],
+        "csvRange": [2.833, 4.111, 1.816, 1.994, 2.114],
+        "csvImport": [325.454, 301.786, 198.536]
+      },
+      "workerThreadMs": {
+        "dense200k": [116.71, 86.62, 89.52, 89.06, 90.14],
+        "blank200k": [37.2, 36.91, 37.64, 37.26, 35.99],
+        "narrow100k": [32.9, 34.68, 46.98, 47.44, 46.35],
+        "blankColumn200k": [126.59, 150.7, 74.31],
+        "records50k": [44.9, 35.71, 153.29, 70.48, 87.06]
+      }
+    },
+    {
+      "version": "baseline",
+      "benchmark": {
+        "timestamp": "2026-12-12T09:33:11.431Z",
+        "loadMs": 2994.919,
+        "editP50Ms": 0.169,
+        "editP95Ms": 4.506,
+        "undoP95Ms": 0.604,
+        "redoP95Ms": 5.578,
+        "dependencyRebuildMs": 771.853,
+        "fullRecalculateMs": 909.972,
+        "sortMs": 5311.51,
+        "exportMs": 6099.636,
+        "importMs": 7437.99,
+        "importCalculateMs": 4583.339,
+        "xlsxBytes": 4285289,
+        "importedCells": 1000000,
+        "peakRssMiB": 1868.141
+      },
+      "operationsMs": {
+        "load": [2916.223],
+        "style": [2897.014, 2084.959, 2592.952],
+        "undoStyle": [1441.593, 1733.591, 1759.189],
+        "redoStyle": [1669.625, 1807.512, 1789.208],
+        "region": [1127.198, 1192.097, 902.405],
+        "filter": [76.456],
+        "filterEdit": [12.568, 20.933, 7.938, 4.23, 6.535, 3.222, 3.693, 3.881, 7.37, 5.31, 4.045, 3.929, 4.478, 4.726, 4.052, 3.957, 3.946, 4.269, 4.718, 3.282, 3.107, 4.535, 3.672, 4.818, 7.948],
+        "csvRange": [181.625, 164.031, 156.7, 139.8, 143.821],
+        "csvImport": [2340.726, 2694.533, 2594.736]
+      },
+      "workerThreadMs": {
+        "dense200k": [408.7, 530.61, 485.05, 565.6, 450.1],
+        "blank200k": [110.75, 130.57, 144.13, 111.06, 117.8],
+        "narrow100k": [235.17, 223.74, 190.19, 222.9, 187.23],
+        "blankColumn200k": [122.32, 133.33, 145.99],
+        "records50k": [121.78, 112.64, 97.42, 121.25, 105.69]
+      }
+    }
+  ],
+  "filterComparisonMs": {
+    "baseline": {
+      "initial": [61.457, 61.205, 57.683, 73.873, 68.447, 75.063, 60.467, 48.355, 49.47, 62.466, 53.78, 50.502, 64.577, 47.256, 47.357, 59.055, 47.842, 70.605, 65.66, 55.877],
+      "reapply": [60.489, 51.844, 54.798, 57.057, 60.516, 83.038, 53.157, 51.653, 51.877, 51.514, 82.64, 53.376, 57.552, 48.163, 48.439, 51.89, 60.413, 61.836, 51.34, 53.885],
+      "refresh": [51.675, 46.268, 63.091, 61.797, 52.954, 69.818, 52.103, 48.316, 48.776, 46.273, 113.665, 65.815, 47.085, 50.832, 52.556, 49.202, 52.376, 55.132, 52.793, 49.139],
+      "list": [65.173, 56.493, 84.198, 93.463, 74.357, 72.009, 56.794, 54.234, 53.914, 59.627, 84.571, 60.141, 69.397, 59.366, 54.787, 59.292, 59.909, 54.975, 70.179, 53.972],
+      "contains": [66.162, 55.934, 71.429, 85.658, 60.233, 68.666, 61.615, 58.789, 53.581, 58.366, 64.789, 58.316, 68.732, 64.08, 61.411, 56.901, 61.881, 51.058, 82.002, 55.2],
+      "batch2": [4.415, 2.347, 2.925, 2.669, 3.93, 1.946, 2.385, 1.845, 1.993, 1.826, 1.745, 1.957, 1.932, 1.841, 1.734, 2.472, 1.791, 2.229, 1.944, 1.969],
+      "batch20": [3.216, 1.91, 3.087, 4.102, 2.233, 1.815, 1.814, 1.65, 1.889, 2.266, 1.578, 1.676, 4.81, 1.632, 2.895, 1.831, 1.671, 2.169, 1.792, 1.775],
+      "batch500": [8.447, 5.414, 6.554, 11.331, 3.588, 3.991, 4.415, 3.01, 3.676, 3.724, 3.562, 6.776, 5.339, 3.583, 4.465, 3.227, 3.384, 3.144, 3.07, 3.148]
+    },
+    "optimized": {
+      "initial": [42.678, 53.99, 44.499, 73.29, 46.684, 45.878, 50.901, 44.72, 44.37, 73.386, 46.343, 52.714, 48.797, 45.693, 58.93, 50.965, 47.246, 60.256, 59.48, 50.453],
+      "reapply": [51.421, 51.294, 47.052, 46.342, 53.021, 50.941, 60.655, 47.297, 51.397, 50.998, 55.697, 61.009, 52.727, 48.793, 65.567, 51.44, 44.226, 68.178, 73.469, 58.018],
+      "refresh": [40.342, 46.64, 45.547, 43.546, 55.577, 50.439, 61.516, 44.183, 44.471, 53.047, 50.936, 51.409, 54.015, 46.574, 60.738, 44.117, 40.79, 64.746, 59.419, 56.765],
+      "list": [67.121, 53.876, 56.336, 59.133, 64.313, 57.284, 69.897, 47.893, 50.722, 66.244, 58.162, 58.525, 56.552, 53.85, 56.159, 51.465, 47.195, 63.073, 60.809, 55.959],
+      "contains": [55.298, 57.756, 61.42, 85.346, 62.389, 61.287, 64.704, 51.608, 52.847, 56.656, 56.029, 65.983, 52.92, 51.407, 68.433, 52.021, 49.395, 64.842, 60.024, 55.887],
+      "batch2": [2.993, 2.754, 0.632, 0.513, 0.525, 0.561, 0.391, 0.615, 0.573, 0.468, 0.359, 0.667, 1.955, 0.318, 0.369, 0.352, 0.372, 0.551, 0.653, 0.426],
+      "batch20": [1.138, 0.987, 0.72, 0.316, 0.369, 0.601, 0.287, 0.439, 0.336, 0.512, 0.256, 0.519, 1.847, 0.253, 0.274, 0.424, 0.38, 1.068, 0.471, 0.286],
+      "batch500": [6.223, 3.483, 3.518, 2.003, 2.699, 3.251, 1.686, 1.594, 1.867, 2.087, 3.016, 1.24, 1.501, 0.995, 1.289, 1.665, 1.27, 1.664, 1.669, 1.698]
+    }
+  },
+  "calculationMs": {
+    "baseline": {
+      "load": [2237.09, 2165.2, 1732.49, 1939.43, 1657.55, 1998.49, 1680.58, 2038.26],
+      "rebuild": [664.35, 579.34, 636.26, 511.37, 522.83, 597.37, 496.56, 584.89],
+      "recalc": [890.07, 649.22, 748.78, 683.51, 771.89, 696.34, 630.55, 844.85]
+    },
+    "optimized": {
+      "load": [2135.5, 1835.61, 1954.86, 1832.24, 1704.21, 1974.84, 1331.37, 2041.74],
+      "rebuild": [587.73, 539.56, 528.66, 600.44, 682.04, 771.69, 540.55, 594.66],
+      "recalc": [601.74, 576.48, 642.11, 565.99, 694.87, 816.13, 598.4, 551.55]
+    }
+  },
+  "warmRecalculation": [
+    {
+      "version": "baseline",
+      "ms": [584.26, 645.88, 630.85, 681.25, 713.86, 874.54, 901.21, 767.9],
+      "cpuMs": [577.35, 641.42, 621.06, 667.63, 708.68, 828.42, 854.57, 756.41]
+    },
+    {
+      "version": "optimized",
+      "ms": [515.8, 548.19, 765.79, 754.64, 720.97, 594.27, 659.1, 648.51],
+      "cpuMs": [508.39, 546.12, 757.34, 741.78, 712.8, 589.38, 643.55, 635.21]
+    }
+  ],
+  "aggregation": {
+    "formula": "=SUM(B1:I100000)",
+    "expected": 39996000,
+    "baseline": {
+      "ms": [981.8, 772.1, 791.1, 772.4, 742.3, 829],
+      "heapDeltaMiB": [91.4, 95.3, 86.4, 86.3, 84.5, 84.5]
+    },
+    "optimized": {
+      "ms": [732.8, 703.3, 686.7, 673.7, 671.5, 720.9],
+      "heapDeltaMiB": [21.7, 36.3, 30.4, 30.8, 30.7, 30.2]
+    }
+  },
+  "singleEdit": {
+    "baseline": {
+      "edit": {
+        "count": 2000,
+        "p50Ms": 0.0419,
+        "p95Ms": 0.123,
+        "p99Ms": 0.2625,
+        "maxMs": 3.4101
+      },
+      "undo": {
+        "count": 2000,
+        "p50Ms": 0.0223,
+        "p95Ms": 0.0745,
+        "p99Ms": 0.1932,
+        "maxMs": 4.4848
+      },
+      "redo": {
+        "count": 2000,
+        "p50Ms": 0.0206,
+        "p95Ms": 0.0692,
+        "p99Ms": 0.2556,
+        "maxMs": 1.9089
+      }
+    },
+    "optimized": {
+      "edit": {
+        "count": 2000,
+        "p50Ms": 0.0367,
+        "p95Ms": 0.1123,
+        "p99Ms": 0.295,
+        "maxMs": 3.6952
+      },
+      "undo": {
+        "count": 2000,
+        "p50Ms": 0.0185,
+        "p95Ms": 0.0624,
+        "p99Ms": 0.1633,
+        "maxMs": 3.4726
+      },
+      "redo": {
+        "count": 2000,
+        "p50Ms": 0.0175,
+        "p95Ms": 0.0591,
+        "p99Ms": 0.1809,
+        "maxMs": 3.412
+      }
+    }
+  },
+  "sameFile": {
+    "input": {
+      "bytes": 6136675,
+      "sha256": "c1ef2af795599527a9b70a924585a355c4cd06d69dd75a803373fe20afc96438"
+    },
+    "outputBytes": 4284162,
+    "partsSha256": "a20bc791e4a0b4fcbb611755de9688aef35fd4e470846885754ede791825eda4",
+    "measurements": [
+      {
+        "version": "baseline",
+        "parseMs": 3069.06,
+        "parseCpuMs": 3045.24,
+        "createMs": 2446.32,
+        "createCpuMs": 2765.44,
+        "sortMs": 6209.15,
+        "sortCpuMs": 6721.45,
+        "exportMs": 3793.23,
+        "exportCpuMs": 3763.46
+      },
+      {
+        "version": "optimized",
+        "parseMs": 4946.07,
+        "parseCpuMs": 5950.83,
+        "createMs": 1981.5,
+        "createCpuMs": 2301.99,
+        "sortMs": 4000.94,
+        "sortCpuMs": 4129.65,
+        "exportMs": 3745.13,
+        "exportCpuMs": 5050.82
+      },
+      {
+        "version": "optimized",
+        "parseMs": 6867.77,
+        "parseCpuMs": 6897.12,
+        "createMs": 1970.05,
+        "createCpuMs": 2257.32,
+        "sortMs": 3035.86,
+        "sortCpuMs": 3270.07,
+        "exportMs": 3053.67,
+        "exportCpuMs": 3061.68
+      },
+      {
+        "version": "baseline",
+        "parseMs": 7488.71,
+        "parseCpuMs": 7489.94,
+        "createMs": 1634.98,
+        "createCpuMs": 1943.49,
+        "sortMs": 4860.11,
+        "sortCpuMs": 5173.96,
+        "exportMs": 3679.66,
+        "exportCpuMs": 4384.85
+      },
+      {
+        "version": "baseline",
+        "parseMs": 7346.94,
+        "parseCpuMs": 7358.39,
+        "createMs": 1881.86,
+        "createCpuMs": 2172.38,
+        "sortMs": 4916.89,
+        "sortCpuMs": 5043.86,
+        "exportMs": 3724.52,
+        "exportCpuMs": 4669.12
+      },
+      {
+        "version": "optimized",
+        "parseMs": 8273.69,
+        "parseCpuMs": 8305.75,
+        "createMs": 2457.24,
+        "createCpuMs": 3207.71,
+        "sortMs": 3745.76,
+        "sortCpuMs": 4000.11,
+        "exportMs": 3554.5,
+        "exportCpuMs": 4215.05
+      },
+      {
+        "version": "optimized",
+        "parseMs": 8519.74,
+        "parseCpuMs": 8382.89,
+        "createMs": 1825.47,
+        "createCpuMs": 2102.21,
+        "sortMs": 4761.35,
+        "sortCpuMs": 4713.4,
+        "exportMs": 3480.66,
+        "exportCpuMs": 4084.46
+      },
+      {
+        "version": "baseline",
+        "parseMs": 7763.02,
+        "parseCpuMs": 7637.08,
+        "createMs": 2321.19,
+        "createCpuMs": 2713.65,
+        "sortMs": 4721.84,
+        "sortCpuMs": 5070.29,
+        "exportMs": 4342.84,
+        "exportCpuMs": 5088.52
+      }
+    ]
+  },
+  "fileMemory": [
+    {
+      "version": "baseline",
+      "parseMs": 3441.5,
+      "snapshotHeapMiB": 190.7,
+      "createMs": 2357,
+      "withBookHeapMiB": 338.5,
+      "peakRssMiB": 621,
+      "cells": 1000000
+    },
+    {
+      "version": "optimized",
+      "parseMs": 3293.7,
+      "snapshotHeapMiB": 160.2,
+      "createMs": 2164.2,
+      "withBookHeapMiB": 268.7,
+      "peakRssMiB": 549,
+      "cells": 1000000
+    },
+    {
+      "version": "optimized",
+      "parseMs": 2690.3,
+      "snapshotHeapMiB": 160.2,
+      "createMs": 1667.9,
+      "withBookHeapMiB": 268.7,
+      "peakRssMiB": 550,
+      "cells": 1000000
+    },
+    {
+      "version": "baseline",
+      "parseMs": 3235.5,
+      "snapshotHeapMiB": 190.7,
+      "createMs": 1969.6,
+      "withBookHeapMiB": 338.5,
+      "peakRssMiB": 622,
+      "cells": 1000000
+    }
+  ],
+  "history": [
+    {
+      "version": "baseline",
+      "initialHeapMiB": 8,
+      "styles": [
+        {
+          "elapsedMs": 1069.6,
+          "heapMiB": 186.2
+        },
+        {
+          "elapsedMs": 1165.5,
+          "heapMiB": 336.3
+        }
+      ],
+      "afterUndoRedoHeapMiB": 336.3
+    },
+    {
+      "version": "optimized",
+      "initialHeapMiB": 8,
+      "styles": [
+        {
+          "elapsedMs": 1019.1,
+          "heapMiB": 163.4
+        },
+        {
+          "elapsedMs": 884.6,
+          "heapMiB": 290.6
+        }
+      ],
+      "afterUndoRedoHeapMiB": 290.6
+    },
+    {
+      "version": "optimized",
+      "initialHeapMiB": 8,
+      "styles": [
+        {
+          "elapsedMs": 1070.3,
+          "heapMiB": 163.4
+        },
+        {
+          "elapsedMs": 854.7,
+          "heapMiB": 290.6
+        }
+      ],
+      "afterUndoRedoHeapMiB": 290.6
+    },
+    {
+      "version": "baseline",
+      "initialHeapMiB": 8,
+      "styles": [
+        {
+          "elapsedMs": 1166.6,
+          "heapMiB": 186.2
+        },
+        {
+          "elapsedMs": 1007.8,
+          "heapMiB": 336.3
+        }
+      ],
+      "afterUndoRedoHeapMiB": 336.4
+    }
+  ]
+}

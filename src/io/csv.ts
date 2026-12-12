@@ -44,7 +44,8 @@ export function parseCsv(input: string, delimiter = ","): string[][] {
   }
   if (!rows.length) return [];
   const width = rows.reduce((n, row) => Math.max(n, row.length), 0);
-  return rows.map((row) => [...row, ...Array(width - row.length).fill("")]);
+  for (const row of rows) while (row.length < width) row.push("");
+  return rows;
 }
 export class CsvSizeError extends Error {}
 export function writeCsvRow(

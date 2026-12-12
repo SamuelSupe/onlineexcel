@@ -202,8 +202,9 @@ export async function readXlsx(
       !!info.attributes.state && info.attributes.state !== "visible";
     const ruleNodes: XmlNode[] = [],
       ruleStack: XmlNode[] = [];
+    const noFormula: XmlAttributes = {};
     let cellAttrs: XmlAttributes = {},
-      formulaAttrs: XmlAttributes = {},
+      formulaAttrs = noFormula,
       value = "",
       formula = "",
       inline = "",
@@ -220,6 +221,31 @@ export async function readXlsx(
     let currentFilterColumn = 0,
       filterGroupStart = 0,
       filterGroupAnd = false;
+    function literalValue(): Cell["value"] {
+      switch (cellAttrs.t) {
+        case "s": {
+          const i = Number(value);
+          if (!Number.isInteger(i) || i < 0 || i >= strings.length)
+            throw new Error("Invalid shared string index");
+          return strings[i];
+        }
+        case "inlineStr":
+          return inline;
+        case "str":
+          return value;
+        case "b":
+          return value === "1";
+        case "e":
+          return { error: value as "#VALUE!" };
+        case "d":
+          report("ISO_DATE_CELL", "ISO date cells are imported as text.", id);
+          return value;
+      }
+      if (value === "") return;
+      const n = Number(value);
+      if (!Number.isFinite(n)) throw new Error("Invalid numeric cell");
+      return n;
+    }
     const parser = xmlParser({
       open: (name, attrs) => {
         if (
@@ -244,6 +270,23 @@ export async function readXlsx(
           ruleStack.push(node);
         }
 
+        // Cell content dominates the event stream and needs no sheet feature checks.
+        if (name === "c") {
+          cellAttrs = attrs;
+          cellAddress = attrs.r ?? "";
+          value = formula = inline = "";
+          formulaAttrs = noFormula;
+          return;
+        }
+        if (name === "f") {
+          field = "formula";
+          formulaAttrs = attrs;
+          return;
+        }
+        if (name === "v" || name === "t") {
+          field = name === "v" ? "value" : "inline";
+          return;
+        }
         if (name === "dimension" && attrs.ref) {
           const range = parseRange(attrs.ref);
           sheet.rowCount = Math.max(sheet.rowCount, range.r2 + 1);
@@ -255,6 +298,7 @@ export async function readXlsx(
           sheet.rowCount = Math.max(sheet.rowCount, row + 1);
           if (attrs.ht) sheet.rowHeights[row] = (Number(attrs.ht) * 4) / 3;
           if (attrs.hidden === "1") sheet.hiddenRows.push(row);
+          return;
         }
         if (name === "col") {
           const first = Number(attrs.min) - 1,
@@ -285,20 +329,6 @@ export async function readXlsx(
           sheet.rowCount = Math.max(sheet.rowCount, range.r2 + 1);
           sheet.columnCount = Math.max(sheet.columnCount, range.c2 + 1);
         }
-        if (name === "c") {
-          cellAttrs = attrs;
-          cellAddress = attrs.r ?? "";
-          value = "";
-          formula = "";
-          inline = "";
-          formulaAttrs = {};
-        }
-        if (name === "f") {
-          field = "formula";
-          formulaAttrs = attrs;
-        }
-        if (name === "v") field = "value";
-        if (name === "t") field = "inline";
         if (name === "autoFilter")
           sheet.filter = { range: parseRange(attrs.ref), rules: [] };
         if (name === "filterColumn")
@@ -439,11 +469,11 @@ export async function readXlsx(
         inferredColumn = position.column + 1;
         sheet.rowCount = Math.max(sheet.rowCount, position.row + 1);
         sheet.columnCount = Math.max(sheet.columnCount, position.column + 1);
-        const cell: Cell = { style: Number(cellAttrs.s ?? 0) };
-        if (cell.style! >= styles.length)
-          throw new Error("Invalid cell style index");
+        const style = Number(cellAttrs.s ?? 0);
+        if (style >= styles.length) throw new Error("Invalid cell style index");
+        let cell: Cell;
         if (formula || formulaAttrs.t) {
-          if (formula) cell.formula = "=" + formula;
+          cell = formula ? { style, formula: "=" + formula } : { style };
           if (formulaAttrs.t === "shared") {
             if (formula)
               shared.set(formulaAttrs.si, {
@@ -464,31 +494,12 @@ export async function readXlsx(
               anchor: keyOf(position.row, position.column),
             });
           }
-        } else if (cellAttrs.t === "s") {
-          const i = Number(value);
-          if (!Number.isInteger(i) || i < 0 || i >= strings.length)
-            throw new Error("Invalid shared string index");
-          cell.value = strings[i];
-        } else if (cellAttrs.t === "inlineStr") cell.value = inline;
-        else if (cellAttrs.t === "str") cell.value = value;
-        else if (cellAttrs.t === "b") cell.value = value === "1";
-        else if (cellAttrs.t === "e")
-          cell.value = { error: value as "#VALUE!" };
-        else if (cellAttrs.t === "d") {
-          cell.value = value;
-          report("ISO_DATE_CELL", "ISO date cells are imported as text.", id);
-        } else if (value !== "") {
-          const n = Number(value);
-          if (!Number.isFinite(n)) throw new Error("Invalid numeric cell");
-          cell.value = n;
+        } else {
+          const parsed = literalValue();
+          if (parsed === undefined && !style) return;
+          cell = parsed === undefined ? { style } : { style, value: parsed };
         }
-        if (
-          cell.value !== undefined ||
-          cell.formula ||
-          cell.style ||
-          formulaAttrs.t
-        )
-          sheet.cells.push([keyOf(position.row, position.column), cell]);
+        sheet.cells.push([keyOf(position.row, position.column), cell]);
       },
     });
     await parseXmlChunks(files.get(relation.path)!, parser, checkpoint);

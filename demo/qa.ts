@@ -1,5 +1,6 @@
-import type { Workbook, Editor, WorkbookSnapshot } from "../src/index";
+import type { Workbook, Editor } from "../src/index";
 import { keyOf } from "../src/core/address";
+import { createBenchmarkSnapshot } from "./workbooks";
 import { officeChecks } from "./office-qa";
 import { productChecks } from "./product-qa";
 const builtUrl = "/dist/index.js";
@@ -7,8 +8,10 @@ const library = (await import(
   /* @vite-ignore */ builtUrl
 )) as typeof import("../src/index");
 const output = document.querySelector<HTMLPreElement>("#results")!,
+  summary = document.querySelector<HTMLOutputElement>("#summary")!,
   container = document.querySelector<HTMLElement>("#editor")!;
 let currentBook: Workbook | undefined, currentEditor: Editor | undefined;
+let checks = 0;
 const failures: string[] = [];
 window.addEventListener("error", (event) => {
   failures.push(event.message);
@@ -27,13 +30,22 @@ async function waitUntil(predicate: () => boolean) {
   }
 }
 function log(message: string) {
-  output.textContent += "\n" + message;
+  output.append("\n" + message);
+}
+function report(message: string) {
+  summary.value = message;
+  log(message);
+}
+function failed(error: unknown) {
+  report("FAIL " + (error instanceof Error ? error.message : String(error)));
+  if (error instanceof Error && error.stack) log(error.stack);
 }
 function equal(actual: unknown, expected: unknown, label: string) {
   if (JSON.stringify(actual) !== JSON.stringify(expected))
     throw new Error(
       `${label}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`,
     );
+  checks++;
   log("PASS " + label);
 }
 async function cleanup() {
@@ -47,8 +59,13 @@ const run = document.querySelector<HTMLButtonElement>("#run")!,
   perf = document.querySelector<HTMLButtonElement>("#perf")!;
 const persistencePerf =
   document.querySelector<HTMLButtonElement>("#persistence-perf")!;
+function setBusy(busy: boolean) {
+  for (const button of [run, perf, persistencePerf]) button.disabled = busy;
+}
 run.onclick = async () => {
-  run.disabled = true;
+  setBusy(true);
+  checks = 0;
+  summary.value = "Running integration checks…";
   output.textContent = "Testing built ESM package and Workers";
   try {
     await cleanup();
@@ -137,6 +154,39 @@ run.onclick = async () => {
         [[2]],
         "Exact lookup keeps comparison characters literal",
       );
+      const columns = [{ key: "value" }, { key: "adjacent" }, { key: "blank" }];
+      const records = rangeBook.readRecords(rangeId, "G10:I11", columns, {
+        rowsPerChunk: 1,
+      });
+      equal(
+        (await records.next()).value,
+        [{ value: 1, adjacent: 2, blank: null }],
+        "Record reads preserve computed values and trailing empty cells",
+      );
+      await rangeBook.setValues(rangeId, "I11", [[0]]);
+      let conflict = "";
+      try {
+        await records.next();
+      } catch (error) {
+        conflict = (error as { code: string }).code;
+      }
+      equal(
+        conflict,
+        "REVISION_CONFLICT",
+        "Consistent record reads reject changes between blocks",
+      );
+      const live = rangeBook.readRecords(rangeId, "G10:I11", columns, {
+        rowsPerChunk: 1,
+        consistent: false,
+      });
+      await live.next();
+      await rangeBook.setValues(rangeId, "I11", [[false]]);
+      equal(
+        (await live.next()).value,
+        [{ value: 3, adjacent: 4, blank: false }],
+        "Live record reads return the latest values including false",
+      );
+      await live.return(undefined);
       await rangeBook.defineName("Amount", rangeId, "A1");
       await rangeBook.setFormula(rangeId, "D20", "=SUM(Amount)");
       await rangeBook.transaction([
@@ -767,55 +817,29 @@ run.onclick = async () => {
       await noHistory.dispose();
     }
     equal(failures, [], "No window errors");
-    log("ALL INTEGRATION CHECKS PASSED");
+    report(
+      `ALL INTEGRATION CHECKS PASSED · ${checks} checks · ${failures.length} page errors`,
+    );
   } catch (error) {
-    log("FAIL " + (error as Error).stack);
+    failed(error);
   } finally {
-    run.disabled = false;
+    setBusy(false);
   }
 };
 perf.onclick = async () => {
-  perf.disabled = true;
+  setBusy(true);
+  summary.value = "Running million-cell benchmark…";
   output.textContent =
     "Building deterministic 100,000 × 100 sheet; 1,000,000 nonempty cells / 50,000 formulas";
   try {
     await cleanup();
     const book = await library.createWorkbook();
     currentBook = book;
-    const cells: WorkbookSnapshot["sheets"][number]["cells"] = [];
-    for (let r = 0; r < 100000; r++)
-      for (let c = 0; c < 10; c++)
-        cells.push([
-          keyOf(r, c),
-          c === 9 && r < 50000
-            ? { formula: `=SUM(A${r + 1}:I${r + 1})` }
-            : {
-                value:
-                  c === 0 ? `ID-${r + 1}` : ((r * 31 + c * 17) % 10000) / 100,
-              },
-        ]);
-    const snapshot: WorkbookSnapshot = {
-      version: 1,
-      dateSystem: 1900,
-      styles: [{}],
-      names: {},
-      sheets: [
-        {
-          id: "bench",
-          name: "Benchmark",
-          rowCount: 100000,
-          columnCount: 100,
-          cells,
-          rowHeights: {},
-          columnWidths: {},
-          hiddenRows: [],
-          hiddenColumns: [],
-          frozenRows: 1,
-          frozenColumns: 1,
-          merges: [],
-        },
-      ],
-    };
+    const snapshot = createBenchmarkSnapshot(100000, {
+      id: "bench",
+      name: "Benchmark",
+    });
+    const { cells } = snapshot.sheets[0];
     let start = performance.now();
     await book.importJSON(snapshot);
     const loadMs = performance.now() - start;
@@ -906,6 +930,18 @@ perf.onclick = async () => {
     filteredEdits.sort((a, b) => a - b);
     const filteredEditP95Ms =
       filteredEdits[Math.floor(filteredEdits.length * 0.95)];
+    start = performance.now();
+    const values = await book.getValues("bench", "A1:J20000");
+    const read200kMs = performance.now() - start;
+    const last = values[19999];
+    equal(last[0], "ID-20000", "Dense read reaches the last requested row");
+    equal(
+      last[9],
+      last
+        .slice(1, 9)
+        .reduce<number>((total, value) => total + Number(value), 0),
+      "Dense read includes computed results",
+    );
     const info = {
       userAgent: navigator.userAgent,
       viewport: {
@@ -914,6 +950,7 @@ perf.onclick = async () => {
         dpr: devicePixelRatio,
       },
       loadMs,
+      read200kMs,
       editP50Ms: editing[Math.floor(editing.length * 0.5)],
       editP95Ms,
       scrollFps: fps,
@@ -929,31 +966,43 @@ perf.onclick = async () => {
       windowErrors: failures,
     };
     log(JSON.stringify(info, null, 2));
-    log(
-      (fps >= 50 &&
+    const passed =
+      !failures.length &&
+      fps >= 50 &&
       editP95Ms <= 100 &&
       formattedScrollFps >= 50 &&
-      filteredEditP95Ms <= 100
-        ? "PASS"
-        : "TARGET NOT MET") + " browser performance gates",
+      filteredEditP95Ms <= 100;
+    report(
+      `${passed ? "PASS" : "TARGET NOT MET"} browser performance gates · edit P95 ${editP95Ms.toFixed(1)} ms · filtered ${filteredEditP95Ms.toFixed(1)} ms · scroll ${fps.toFixed(1)} fps · formatted ${formattedScrollFps.toFixed(1)} fps · read 200k ${read200kMs.toFixed(1)} ms · ${failures.length} page errors`,
     );
   } catch (error) {
-    log("FAIL " + (error as Error).stack);
+    failed(error);
   } finally {
-    perf.disabled = false;
+    setBusy(false);
   }
 };
 
 persistencePerf.onclick = async () => {
+  setBusy(true);
+  summary.value = "Running million-cell autosave check…";
+  try {
+    await checkAutosave();
+  } catch (error) {
+    failed(error);
+  } finally {
+    setBusy(false);
+  }
+};
+
+async function checkAutosave() {
   if (
     !currentBook ||
     !currentEditor ||
     (await currentBook.getMetadata()).sheets[0]?.id !== "bench"
   ) {
-    log("Run the million-cell benchmark first.");
+    report("Run the million-cell benchmark first.");
     return;
   }
-  persistencePerf.disabled = true;
   const book = currentBook,
     editor = currentEditor;
   const database = "onlineexcel-perf-" + crypto.randomUUID();
@@ -1044,15 +1093,11 @@ persistencePerf.onclick = async () => {
         2,
       ),
     );
-    log(
-      (p95Ms <= 100 ? "PASS" : "TARGET NOT MET") +
-        " autosave editing feedback gate",
+    report(
+      `${!failures.length && p95Ms <= 100 ? "PASS" : "TARGET NOT MET"} autosave editing feedback gate · edit P95 ${p95Ms.toFixed(1)} ms · ${failures.length} page errors`,
     );
-  } catch (error) {
-    log("FAIL " + (error as Error).stack);
   } finally {
     persistence.dispose();
     indexedDB.deleteDatabase(database);
-    persistencePerf.disabled = false;
   }
-};
+}

@@ -1,5 +1,10 @@
 import type { EditorAction } from "./index";
-import type { CellStyle } from "../core/types";
+import type { CellStyle, RegionCell } from "../core/types";
+import {
+  cellAlignment,
+  DEFAULT_FONT_SIZE,
+  DEFAULT_TEXT_COLOR,
+} from "./cell-style";
 import { element } from "./dom";
 import type { Label } from "./locale";
 import { icon, type IconName } from "./icons";
@@ -12,13 +17,45 @@ export function createToolbar(
 ): {
   menu: HTMLElement;
   ribbon: HTMLElement;
-  setTab(tab: string): void;
-  update(styles: CellStyle[], blanks?: boolean): void;
+  resize(): void;
+  setHistory(canUndo: boolean, canRedo: boolean): void;
+  update(cells: RegionCell[], blanks?: boolean): void;
 } {
   const menu = element("div", "menubar"),
+    frame = element("div", "toolbar-frame"),
     ribbon = element("div", "toolbar");
+  function scrollButton(forward: boolean) {
+    const button = element("button", "toolbar-nav", forward ? "›" : "‹");
+    button.type = "button";
+    button.title = forward ? labels.scrollToolsRight : labels.scrollToolsLeft;
+    button.setAttribute("aria-label", button.title);
+    button.onclick = () => {
+      ribbon.scrollLeft +=
+        (forward ? 1 : -1) * Math.max(1, ribbon.clientWidth - 64);
+    };
+    return button;
+  }
+  const back = scrollButton(false),
+    next = scrollButton(true);
+  frame.append(back, ribbon, next);
+  function resize() {
+    back.hidden = ribbon.scrollLeft <= 1;
+    next.hidden =
+      ribbon.scrollLeft + ribbon.clientWidth >= ribbon.scrollWidth - 1;
+  }
+  ribbon.onscroll = resize;
   let currentStyles: CellStyle[] = [{}];
-  let includesBlanks = false;
+  let alignment: CellStyle["align"] = "left";
+  let history = { undo: false, redo: false };
+  function setHistory(canUndo: boolean, canRedo: boolean) {
+    history = { undo: canUndo, redo: canRedo };
+    for (const name of ["undo", "redo"] as const) {
+      const button = ribbon.querySelector<HTMLButtonElement>(
+        `[data-action="${name}"]`,
+      );
+      if (button) button.disabled = readOnly || !history[name];
+    }
+  }
   const tabs = ["home", "insert", "data", "view"] as const;
   function button(parent: HTMLElement, name: IconName, display?: string) {
     const b = element("button", "tool-button");
@@ -43,7 +80,7 @@ export function createToolbar(
         "shortcuts",
         "saveNow",
       ].includes(name);
-    b.addEventListener("click", () => action(name), { signal });
+    b.onclick = () => action(name);
     parent.append(b);
     return b;
   }
@@ -79,11 +116,14 @@ export function createToolbar(
     parent.append(control);
   }
   function setTab(tab: string) {
-    menu
-      .querySelectorAll("[data-tab]")
-      .forEach((b) =>
-        b.classList.toggle("selected", (b as HTMLElement).dataset.tab === tab),
-      );
+    if (ribbon.dataset.activeTab === tab) return;
+    menu.querySelectorAll<HTMLElement>("[data-tab]").forEach((b) => {
+      const selected = b.dataset.tab === tab;
+      b.classList.toggle("selected", selected);
+      b.setAttribute("aria-pressed", String(selected));
+    });
+    ribbon.dataset.activeTab = tab;
+    ribbon.scrollLeft = 0;
     ribbon.replaceChildren();
     if (tab === "home") {
       let g = group();
@@ -106,7 +146,7 @@ export function createToolbar(
           n,
           n,
         ]),
-        "11",
+        String(DEFAULT_FONT_SIZE),
       );
       g = group();
       button(g, "bold");
@@ -219,25 +259,39 @@ export function createToolbar(
       button(g, "shortcuts");
     }
     filterItems(ribbon);
-    update(currentStyles, includesBlanks);
+    if (tab === "home") {
+      setHistory(history.undo, history.redo);
+      reflectStyles();
+    }
+    resize();
   }
-  function update(styles: CellStyle[], blanks = false) {
-    currentStyles = styles.length ? styles : [{}];
-    includesBlanks = blanks;
-    const all = blanks ? [...currentStyles, {}] : currentStyles;
+  function update(cells: RegionCell[], blanks = false) {
+    const styles = new Set<CellStyle>();
+    alignment = blanks || !cells.length ? "left" : cellAlignment(cells[0]);
+    for (const cell of cells) {
+      styles.add(cell.style);
+      if (alignment !== undefined && alignment !== cellAlignment(cell))
+        alignment = undefined;
+    }
+    if (blanks || !styles.size) styles.add({});
+    currentStyles = [...styles];
+    if (ribbon.dataset.activeTab === "home") reflectStyles();
+  }
+  function reflectStyles() {
     const defaults: Record<string, unknown> = {
       fontFamily: "Arial",
-      fontSize: 11,
+      fontSize: DEFAULT_FONT_SIZE,
       numberFormat: "General",
       verticalAlign: "center",
-      color: "#20342b",
+      color: DEFAULT_TEXT_COLOR,
       background: "#ffffff",
-      align: "left",
     };
     const uniform = (key: keyof CellStyle) => {
-      const values = all.map((style) => style[key] ?? defaults[key] ?? false);
-      return values.every((value) => value === values[0])
-        ? values[0]
+      if (key === "align") return alignment;
+      const fallback = defaults[key] ?? false;
+      const first = currentStyles[0][key] ?? fallback;
+      return currentStyles.every((style) => (style[key] ?? fallback) === first)
+        ? first
         : undefined;
     };
     const mapping = {
@@ -302,6 +356,8 @@ export function createToolbar(
     b.append(icon(tab), element("span", "tool-text", labels[tab]));
     b.dataset.tab = tab;
     b.type = "button";
+    b.title = labels[tab];
+    b.setAttribute("aria-label", labels[tab]);
     b.onclick = () => setTab(tab);
     menu.append(b);
   }
@@ -332,5 +388,5 @@ export function createToolbar(
   filterItems(end);
   menu.append(end);
   setTab("home");
-  return { menu, ribbon, setTab, update };
+  return { menu, ribbon: frame, resize, setHistory, update };
 }

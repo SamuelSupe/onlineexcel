@@ -5,7 +5,7 @@ import { Zip, ZipDeflate, strToU8 } from "fflate";
 import { WorkbookModel, type SheetState } from "../core/model";
 import type { Diagnostic, WorkbookSnapshot, Scalar } from "../core/types";
 import { address, columnOf, keyOf, rangeName, rowOf } from "../core/address";
-import { isArray, isError } from "../formula/values";
+import { isArray, isError, scalar } from "../formula/values";
 import { functions } from "../formula/functions";
 import { parseFormula, printFormula, type AST } from "../formula/parser";
 import { xmlEscape as x } from "./xml";
@@ -161,28 +161,38 @@ function* sheetXml(model: WorkbookModel, sheet: SheetState): Generator<string> {
     if (meta.columnWidths[c] !== undefined || hiddenColumns.has(c))
       yield `<col min="${c + 1}" max="${c + 1}" width="${((meta.columnWidths[c] ?? 112) - 5) / 7}" customWidth="1"${hiddenColumns.has(c) ? ' hidden="1"' : ""}/>`;
   yield "</cols><sheetData>";
-  const keys = [
-    ...new Set([...sheet.cells.keys(), ...spillValues.keys()]),
+  // Keys can exceed 32 bits. A styled spill target already has a stored coordinate.
+  const coordinates = new Float64Array(sheet.cells.size + spillValues.size);
+  let count = 0;
+  for (const key of sheet.cells.keys()) coordinates[count++] = key;
+  for (const key of spillValues.keys())
+    if (!sheet.cells.has(key)) coordinates[count++] = key;
+  const keys = coordinates.subarray(0, count).sort();
+  const extraRows = [
+    ...new Set([...Object.keys(meta.rowHeights).map(Number), ...hiddenRows]),
   ].sort((a, b) => a - b);
-  const rowKeys = [
-    ...new Set([
-      ...keys.map(rowOf),
-      ...Object.keys(meta.rowHeights).map(Number),
-      ...hiddenRows,
-    ]),
-  ].sort((a, b) => a - b);
-  let offset = 0;
-  for (const r of rowKeys) {
+  // Merge rows that only have height/visibility metadata into the cell stream.
+  let offset = 0,
+    extra = 0;
+  while (offset < keys.length || extra < extraRows.length) {
+    const r = Math.min(
+      offset < keys.length ? rowOf(keys[offset]) : Infinity,
+      extraRows[extra] ?? Infinity,
+    );
+    if (extraRows[extra] === r) extra++;
     let xml = `<row r="${r + 1}"${meta.rowHeights[r] !== undefined ? ` ht="${(meta.rowHeights[r] * 3) / 4}" customHeight="1"` : ""}${hiddenRows.has(r) ? ' hidden="1"' : ""}>`;
     while (offset < keys.length && rowOf(keys[offset]) === r) {
       const key = keys[offset++],
         c = columnOf(key),
         cell = sheet.cells.get(key),
         spill = spillValues.get(key);
-      const value = spill?.value ?? model.engine.get(meta.id, key);
       const result = cell?.formula
         ? model.engine.arrayResult(meta.id, key)
         : undefined;
+      const value =
+        result !== undefined
+          ? scalar(result)
+          : (spill?.value ?? cell?.value ?? null);
       const dynamic = isArray(result) && result.rows * result.columns > 1;
       const spillRef = dynamic
         ? `${address(r, c)}:${address(r + result.rows - 1, c + result.columns - 1)}`

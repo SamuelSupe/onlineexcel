@@ -4,6 +4,7 @@ import { initializeWorkbook } from "../src/runtime/create";
 import { WorkbookError } from "../src/runtime/errors";
 import { PROTOCOL_VERSION, LIBRARY_VERSION } from "../src/runtime/protocol";
 import { WorkbookModel } from "../src/core/model";
+import type { Region } from "../src/core/types";
 import { registerFunctions } from "../src/runtime/extensions";
 import { functions } from "../src/formula/functions";
 import { parseRange } from "../src/core/address";
@@ -148,6 +149,28 @@ it("imports and exports CSV through the Worker queue with bounded work and cance
     request("exportCsv", { sheetId, range: parseRange("A1:XFD1048576") }),
   ).rejects.toMatchObject({ code: "RESOURCE_LIMIT", sheetId });
   const saved = await request("snapshot");
+  expect(
+    await request("region", {
+      sheetId,
+      range: parseRange("B1:D2"),
+      valuesOnly: true,
+    }),
+  ).toEqual({
+    revision: (await request("metadata")).revision,
+    values: ["line\n2", null, null, 1, 2],
+  });
+  await expect(
+    request("region", {
+      sheetId,
+      range: parseRange("A1:A200001"),
+      valuesOnly: true,
+    }),
+  ).rejects.toMatchObject({
+    code: "OPERATION_FAILED",
+    operation: "region",
+    sheetId,
+    range: parseRange("A1:A200001"),
+  });
   cancelOperation = "exportCsv";
   await expect(
     request("exportCsv", { sheetId, range: parseRange("A1:XFD100") }),
@@ -157,6 +180,33 @@ it("imports and exports CSV through the Worker queue with bounded work and cance
   expect(
     (await request("exportCsv", { sheetId, range: parseRange("A2") })).text,
   ).toBe('\uFEFF""');
+  expect(
+    (await request("exportCsv", { sheetId, range: parseRange("C2") })).text,
+  ).toBe("\uFEFF2");
+  await request("importCsv", {
+    sheetId,
+    start: "D5",
+    header: true,
+    columns: ["auto", "date"],
+    text: "rate,date\n25%,2026-09-20\n10%,\n30,2026-09-21\n5%,2026-09-22 15:45",
+  });
+  const typed: Region = await request("region", {
+    sheetId,
+    range: parseRange("D5:E9"),
+  });
+  expect(typed.cells.map((cell) => cell.style.numberFormat)).toEqual([
+    undefined,
+    undefined,
+    "0.00%",
+    "yyyy-mm-dd",
+    "0.00%",
+    undefined,
+    "yyyy-mm-dd",
+    "0.00%",
+    "yyyy-mm-dd hh:mm:ss",
+  ]);
+  await request("undo");
+  expect(await request("snapshot")).toMatchObject({ sheets: saved.sheets });
 });
 describe("Optional persistence", () => {
   function workbook() {
@@ -397,6 +447,34 @@ describe("Optional persistence", () => {
   });
 });
 describe("SDK Worker boundary", () => {
+  it("reads errors and blanks from both compact values and cached sparse Worker responses", async () => {
+    const worker = new FakeWorker(),
+      book = new Workbook(worker.asWorker());
+    const expected = [
+      [false, null],
+      [{ error: "#DIV/0!" }, 0],
+    ];
+    try {
+      worker.response = () => ({
+        range: parseRange("C4:D5"),
+        cells: [
+          { row: 3, column: 2, value: false },
+          { row: 4, column: 2, value: { error: "#DIV/0!" } },
+          { row: 4, column: 3, value: 0 },
+        ],
+      });
+      expect(await book.getValues("s", "C4:D5")).toEqual(expected);
+      worker.response = () => ({ values: expected.flat(), revision: 5 });
+      expect(await book.getValues("s", "C4:D5")).toEqual(expected);
+      worker.response = () => ({ values: [false, 0], revision: 5 });
+      expect(await book.getValues("s", "C4:D5")).toEqual([
+        [false, 0],
+        [null, null],
+      ]);
+    } finally {
+      await book.dispose();
+    }
+  });
   it("uses the factory, negotiates versions and rejects stale Worker assets", async () => {
     const worker = new FakeWorker();
     worker.response = () => ({
@@ -524,6 +602,72 @@ describe("SDK Worker boundary", () => {
   });
 });
 describe("Worker extensions", () => {
+  it("keeps calculated results when formatting and still updates mixed transactions", () => {
+    const evaluate = vi.fn((args: unknown[]) => Number(args[0]) * 2);
+    registerFunctions([
+      {
+        name: "SDK.DOUBLE",
+        minArgs: 1,
+        maxArgs: 1,
+        signature: "value",
+        evaluate,
+      },
+    ]);
+    const model = new WorkbookModel();
+    const sheetId = model.sheets[0].meta.id;
+    model.execute([
+      {
+        type: "setValues",
+        sheetId,
+        range: parseRange("A1:B1"),
+        values: [[2, "=SDK.DOUBLE(A1)"]],
+      },
+    ]);
+    const style = {
+      type: "style",
+      sheetId,
+      range: parseRange("A1:B10000"),
+      style: { bold: true },
+    } as const;
+    model.execute([style]);
+    model.undo();
+    model.redo();
+    model.execute([
+      {
+        type: "setValues",
+        sheetId,
+        range: parseRange("D1:D6000"),
+        values: Array.from({ length: 6000 }, (_, i) => [i]),
+      },
+    ]);
+    model.undo();
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(model.region(sheetId, parseRange("B1")).cells[0]).toMatchObject({
+      value: 4,
+      style: { bold: true },
+    });
+    model.execute([
+      { ...style, style: { italic: true } },
+      { type: "setValues", sheetId, range: parseRange("A1"), values: [[3]] },
+      {
+        type: "copy",
+        sheetId,
+        range: parseRange("B1"),
+        targetSheetId: sheetId,
+        targetRow: 0,
+        targetColumn: 2,
+        valuesOnly: true,
+      },
+      { type: "setValues", sheetId, range: parseRange("A1"), values: [[2]] },
+    ]);
+    expect(
+      model.region(sheetId, parseRange("A1:C1")).cells.map((c) => c.value),
+    ).toEqual([2, 4, 6]);
+    model.undo();
+    expect(
+      model.region(sheetId, parseRange("A1:C1")).cells.map((c) => c.value),
+    ).toEqual([2, 4]);
+  });
   it("calculates custom arrays, dependency updates and error results", () => {
     registerFunctions([
       {

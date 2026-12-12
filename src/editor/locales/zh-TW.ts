@@ -2,6 +2,8 @@ import type { LocaleMessages } from "../locale";
 
 export default {
   labels: {
+    scrollToolsLeft: "向左捲動工具列",
+    scrollToolsRight: "向右捲動工具列",
     invalidFormulaIssue: "無法解析公式",
     unknownFormulaIssue: "未知函數或名稱",
     cyclicFormulaIssue: "循環相依",

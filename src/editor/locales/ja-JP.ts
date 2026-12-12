@@ -2,6 +2,8 @@ import type { LocaleMessages } from "../locale";
 
 export default {
   labels: {
+    scrollToolsLeft: "ツールバーを左にスクロール",
+    scrollToolsRight: "ツールバーを右にスクロール",
     invalidFormulaIssue: "数式を解析できません",
     unknownFormulaIssue: "不明な関数または名前",
     cyclicFormulaIssue: "循環参照",

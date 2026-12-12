@@ -26,7 +26,7 @@ body {
   padding: 0 22px;
 }
 .app-header {
-  height: 88px;
+  height: 74px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -37,8 +37,19 @@ body {
   display: flex;
   align-items: center;
   gap: 15px;
+  min-width: 0;
+}
+.identity > div:last-child {
+  min-width: 0;
+}
+.identity h1,
+.identity p {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .logo {
+  flex-shrink: 0;
   height: 44px;
   width: 44px;
   border-radius: 10px;
@@ -71,14 +82,14 @@ body {
   font-weight: 400;
   padding: 3px 7px;
   border: 1px solid #ceddd3;
-  color: #6a8171;
+  color: #516a59;
   margin-left: 10px;
   border-radius: 4px;
 }
 .identity p {
   margin: 0;
   font-size: 11px;
-  color: #809086;
+  color: #586f60;
 }
 .identity p b {
   font-weight: 400;
@@ -88,6 +99,7 @@ body {
 .header-right {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 18px;
   font-size: 12px;
 }
@@ -101,13 +113,14 @@ body {
   flex: none;
 }
 .header-right a {
-  color: #677b6d;
+  color: #496854;
   text-decoration: none;
 }
 .header-right a:hover {
   color: #16734c;
 }
-.header-right button {
+.header-right button,
+.header-right #benchmark {
   font: inherit;
   cursor: pointer;
   padding: 8px 12px;
@@ -136,13 +149,13 @@ body {
   overflow: hidden;
 }
 .app-footer {
-  height: 35px;
+  height: 30px;
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-shrink: 0;
   font-size: 10px;
-  color: #89998e;
+  color: #596f62;
 }
 .app-footer i {
   display: inline-block;
@@ -165,10 +178,46 @@ body {
   .header-right {
     gap: 8px;
   }
-  .header-right a {
+  .header-right a:not(#benchmark) {
     display: none;
   }
   .app-footer span:last-child {
     display: none;
+  }
+}
+@media (max-width: 540px) {
+  #app {
+    padding: 0 5px;
+  }
+  .app-header {
+    height: 58px;
+    padding: 0 4px;
+    gap: 8px;
+  }
+  .identity {
+    gap: 8px;
+  }
+  .identity h1 {
+    margin: 0 0 3px;
+  }
+  .identity h1 span,
+  .avatar {
+    display: none;
+  }
+  .logo {
+    width: 34px;
+    height: 34px;
+    font-size: 19px;
+    border-radius: 8px;
+  }
+  .logo span {
+    font-size: 11px;
+  }
+  .header-right #benchmark {
+    padding: 7px 9px;
+  }
+  .app-footer {
+    height: 25px;
+    padding: 0 4px;
   }
 }

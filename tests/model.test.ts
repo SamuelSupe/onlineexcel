@@ -358,6 +358,18 @@ it("expands a data region without crossing a blank separator and finds matches i
   expect(findNext(model, id, "same", keyOf(2, 0))?.address).toBe("A2");
   set(model, id, "D1", [["=SEQUENCE(3,1,10)"]]);
   expect(findNext(model, id, "12", undefined, false, true)?.address).toBe("D3");
+  expect(dataRegion(model, id, parseRange("D2"))).toEqual(parseRange("D1:D3"));
+  model.execute([
+    {
+      type: "style",
+      sheetId: id,
+      range: parseRange("C1:C3"),
+      style: { bold: true },
+    },
+  ]);
+  expect(dataRegion(model, id, parseRange("B2"))).toEqual(parseRange("A1:B3"));
+  set(model, id, "C3", [[false]]);
+  expect(dataRegion(model, id, parseRange("B2"))).toEqual(parseRange("A1:D3"));
 });
 
 it("combines value-list filters with conditions, preserves blanks and undoes the whole filter", () => {
@@ -405,6 +417,21 @@ it("combines value-list filters with conditions, preserves blanks and undoes the
     ]),
   ).toThrow();
   expect(model.sheet(id).meta.filteredRows).toEqual([1, 4]);
+  set(model, id, "B2:B4", [[20], [10], [9]]);
+  expect(model.sheet(id).meta.filteredRows).toEqual([2, 3, 4]);
+  model.undo();
+  expect(model.sheet(id).meta.filteredRows).toEqual([1, 4]);
+  model.execute([
+    {
+      type: "filter",
+      sheetId: id,
+      range,
+      rules: [{ column: 0, operator: "contains", value: "mY" }],
+    },
+  ]);
+  expect(model.sheet(id).meta.filteredRows).toEqual([3, 4]);
+  set(model, id, "A3:A4", [["=1/0"], ["AMY"]]);
+  expect(model.sheet(id).meta.filteredRows).toEqual([2, 4]);
 });
 function setup() {
   const model = new WorkbookModel({
@@ -429,6 +456,55 @@ const get = (model: WorkbookModel, id: string, cell: string) => {
   const r = parseRange(cell);
   return model.engine.get(id, keyOf(r.r1, r.c1));
 };
+it("keeps cross-sheet totals, spill dependents and filters in sync through bulk writes and rollback", async () => {
+  const model = new WorkbookModel({
+    sheets: [
+      { name: "Input", rows: 7000, columns: 3 },
+      { name: "Totals", rows: 10, columns: 4 },
+    ],
+  });
+  const [input, totals] = model.sheets.map((s) => s.meta.id);
+  set(model, totals, "A2:C2", [
+    ["=SUM(Input!A1:A6000)", "=SEQUENCE(2,1,A2)", "=B3+Input!A6000"],
+  ]);
+  model.execute([
+    {
+      type: "filter",
+      sheetId: totals,
+      range: parseRange("A1:C2"),
+      rules: [{ column: 2, operator: "gt", value: 2 }],
+    },
+  ]);
+  const write = (value: number): Command => ({
+    type: "setValues",
+    sheetId: input,
+    range: parseRange("A1:A6000"),
+    values: Array.from({ length: 6000 }, () => [value]),
+  });
+  const check = (value: number) => {
+    expect(get(model, totals, "A2")).toBe(value * 6000);
+    expect(get(model, totals, "C2")).toBe(value * 6001 + 1);
+    expect(model.sheet(totals).meta.filteredRows).toEqual(value ? [] : [1]);
+  };
+  check(0);
+  model.execute([write(2)]);
+  check(2);
+  model.undo();
+  check(0);
+  model.redo();
+  check(2);
+  await expect(
+    model.executeAsync(
+      [write(3)],
+      async () => {},
+      () => {
+        check(3);
+        throw new Error("Reject import");
+      },
+    ),
+  ).rejects.toThrow("Reject import");
+  check(2);
+});
 it("pastes immutable region snapshots repeatedly with formulas, literals and exact styles", () => {
   const { model, id } = setup();
   set(model, id, "A1:B2", [
@@ -603,6 +679,34 @@ describe("workbook operations", () => {
     expect(get(model, id, "B1")).toBe(2);
     expect(get(model, id, "A3")).toBe(null);
   });
+  it.each([1, 3001])(
+    "rechecks an unchanged spill formula when a %i-row paste blocks its output",
+    (rows) => {
+      const model = new WorkbookModel({
+        sheets: [{ name: "Data", rows, columns: 3 }],
+      });
+      const id = model.sheets[0].meta.id;
+      const anchor = "=SEQUENCE(1,2)";
+      set(model, id, "A1:C1", [[anchor, null, "=B1+1"]]);
+      const check = (a: unknown, b: number) => {
+        expect(get(model, id, "A1")).toEqual(a);
+        expect(get(model, id, "B1")).toBe(b);
+        expect(get(model, id, "C1")).toBe(b + 1);
+      };
+      check(1, 2);
+      set(
+        model,
+        id,
+        "A1:B" + rows,
+        Array.from({ length: rows }, (_, i) => [i || anchor, 9]),
+      );
+      check({ error: "#SPILL!" }, 9);
+      model.undo();
+      check(1, 2);
+      model.redo();
+      check({ error: "#SPILL!" }, 9);
+    },
+  );
   it("recovers a blocked spill and recalculates spill references", () => {
     const { model, id } = setup();
     set(model, id, "A2", [[99]]);
@@ -688,6 +792,28 @@ describe("workbook operations", () => {
     expect(model.sheet(id).meta.filteredRows).toEqual([2, 3, 4]);
     model.undo();
     expect(model.sheet(id).meta.filteredRows).toEqual([1, 2, 4]);
+  });
+  it("keeps filtered rows in order across single-row changes, undo and redo", () => {
+    const { model, id } = setup();
+    set(model, id, "A1:A6", [["Qty"], [1], [2], [3], [4], [5]]);
+    model.execute([
+      {
+        type: "filter",
+        sheetId: id,
+        range: parseRange("A1:A6"),
+        rules: [{ column: 0, operator: "in", values: ["2", "4"] }],
+      },
+    ]);
+    set(model, id, "A3", [[3]]);
+    expect(model.sheet(id).meta.filteredRows).toEqual([1, 2, 3, 5]);
+    set(model, id, "A4", [[2]]);
+    set(model, id, "A4", [[4]]);
+    expect(model.sheet(id).meta.filteredRows).toEqual([1, 2, 5]);
+    model.undo();
+    model.undo();
+    expect(model.sheet(id).meta.filteredRows).toEqual([1, 2, 3, 5]);
+    model.redo();
+    expect(model.sheet(id).meta.filteredRows).toEqual([1, 2, 5]);
   });
   it("reports unsupported functions and cycles without using imported caches", () => {
     const { model, id } = setup();

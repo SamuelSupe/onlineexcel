@@ -13,6 +13,11 @@
         padding: 9px 15px;
         margin-right: 12px;
       }
+      output {
+        display: block;
+        margin-top: 16px;
+        font-weight: 600;
+      }
       pre {
         white-space: pre-wrap;
         background: #eef5f0;
@@ -29,7 +34,8 @@
     <button id="run">Run integration checks</button
     ><button id="perf">Run million-cell benchmark</button>
     <button id="persistence-perf">Run million-cell autosave check</button>
-    <pre id="results">Ready</pre>
+    <output id="summary" aria-live="polite">Ready</output>
+    <pre id="results"></pre>
     <div id="editor"></div>
     <script type="module" src="./qa.ts"></script>
   </body>

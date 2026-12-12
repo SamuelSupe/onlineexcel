@@ -3,18 +3,25 @@ import { WorkbookError, asWorkbookError } from "./errors";
 import { registerFunctions, type WorkbookModule } from "./extensions";
 import { listFunctions } from "../formula/functions";
 import { parseInputValue } from "../core/input";
-import { WorkbookModel } from "../core/model";
+import { WorkbookModel, type SheetState } from "../core/model";
 import { parseRange, keyOf, rowOf, columnOf } from "../core/address";
 import { readXlsx } from "../io/xlsx-read";
 import { CompatibilityError, writeModelXlsx } from "../io/xlsx-write";
 import { CsvSizeError, parseCsv, writeCsvRow } from "../io/csv";
 import { isArray, isError } from "../formula/values";
-import type { ChangeEvent, InputValue, ProgressEvent } from "../core/types";
+import type {
+  ChangeEvent,
+  Command,
+  InputValue,
+  ProgressEvent,
+  Rect,
+} from "../core/types";
 import {
   dataRegion,
   distinctValues,
   findNext,
   navigationTarget,
+  readValues,
 } from "../core/queries";
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let model: WorkbookModel;
@@ -23,6 +30,22 @@ const cancelled = new Set<number>();
 let queue = Promise.resolve();
 const modules: WorkbookModule[] = [];
 const snapshots = new Map<string, ReturnType<WorkbookModel["openSnapshot"]>>();
+function csvExtent(sheet: SheetState): Rect {
+  let r2 = 0,
+    c2 = 0;
+  for (const [key, cell] of sheet.cells) {
+    if (!cell.formula && cell.value == null) continue;
+    const result = cell.formula
+      ? model.engine.arrayResult(sheet.meta.id, key)
+      : undefined;
+    r2 = Math.max(r2, rowOf(key) + (isArray(result) ? result.rows - 1 : 0));
+    c2 = Math.max(
+      c2,
+      columnOf(key) + (isArray(result) ? result.columns - 1 : 0),
+    );
+  }
+  return { r1: 0, c1: 0, r2, c2 };
+}
 function emit(type: string, data: unknown): void {
   scope.postMessage({ event: type, data });
 }
@@ -148,7 +171,9 @@ scope.onmessage = (event) => {
               "REVISION_CONFLICT",
               "Workbook changed during chunked read",
             );
-          result = model.region(args.sheetId, args.range);
+          result = args.valuesOnly
+            ? readValues(model, args.sheetId, args.range)
+            : model.region(args.sheetId, args.range);
           break;
         case "commands":
           emit("calculation", { ...context, status: "calculating" });
@@ -262,9 +287,12 @@ scope.onmessage = (event) => {
           });
           break;
         case "importCsv": {
+          type Format = Extract<Command, { type: "style" }>;
           const raw = parseCsv(args.text, args.delimiter),
             start = parseRange(args.start ?? "A1"),
-            formats: import("../core/types").Command[] = [],
+            sheetId = args.sheetId ?? model.sheets[0].meta.id,
+            formats: Format[] = [],
+            lastFormat: Format[] = [],
             values = raw.map((row, r) =>
               row.map((text, c) => {
                 const parsed = parseInputValue(
@@ -274,24 +302,32 @@ scope.onmessage = (event) => {
                     : (args.columns?.[c] ?? "text"),
                   model.dateSystem,
                 );
-                if (parsed.format)
-                  formats.push({
-                    type: "style",
-                    sheetId: args.sheetId ?? model.sheets[0].meta.id,
-                    range: {
-                      r1: start.r1 + r,
-                      r2: start.r1 + r,
-                      c1: start.c1 + c,
-                      c2: start.c1 + c,
-                    },
-                    style: { numberFormat: parsed.format },
-                  });
+                if (parsed.format) {
+                  const previous = lastFormat[c],
+                    row = start.r1 + r,
+                    column = start.c1 + c;
+                  // Group continuous typed cells without painting gaps or giant uninterruptible columns.
+                  if (
+                    previous?.style.numberFormat === parsed.format &&
+                    previous.range.r2 + 1 === row &&
+                    row - previous.range.r1 < 20000
+                  )
+                    previous.range.r2 = row;
+                  else {
+                    const format: Format = {
+                      type: "style",
+                      sheetId,
+                      range: { r1: row, r2: row, c1: column, c2: column },
+                      style: { numberFormat: parsed.format },
+                    };
+                    formats.push(format);
+                    lastFormat[c] = format;
+                  }
+                }
                 return parsed.value;
               }),
-            ),
-            sheetId = args.sheetId ?? model.sheets[0].meta.id;
+            );
           if (values.length) {
-            const start = parseRange(args.start ?? "A1");
             change = await model.executeAsync(
               [
                 {
@@ -318,27 +354,8 @@ scope.onmessage = (event) => {
           break;
         }
         case "exportCsv": {
-          const sheet = model.sheet(args.sheetId);
-          let r2 = 0,
-            c2 = 0;
-          for (const [key, cell] of sheet.cells) {
-            if (
-              !cell.formula &&
-              (cell.value === undefined || cell.value === null)
-            )
-              continue;
-            r2 = Math.max(r2, rowOf(key));
-            c2 = Math.max(c2, columnOf(key));
-          }
-          for (const [key, cell] of sheet.cells) {
-            if (!cell.formula) continue;
-            const spill = model.engine.arrayResult(args.sheetId, key);
-            if (isArray(spill)) {
-              r2 = Math.max(r2, rowOf(key) + spill.rows - 1);
-              c2 = Math.max(c2, columnOf(key) + spill.columns - 1);
-            }
-          }
-          const range = args.range ?? { r1: 0, c1: 0, r2, c2 },
+          const sheet = model.sheet(args.sheetId),
+            range = args.range ?? csvExtent(sheet),
             lines: string[] = [],
             maxLength = 64 * 1024 * 1024;
           model.validateArea(sheet, range);

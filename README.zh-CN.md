@@ -10,18 +10,19 @@
 
 [下载版本](https://github.com/SamuelSupe/onlineexcel/releases) · [接入指南](docs/sdk.md) · [API](docs/api.md) · [验证记录](docs/validation.md)
 
-GitHub Release **v0.1.2** 包含 2026-10-03 的性能与一致性修复，详见[验收记录](docs/validation.md)。npm registry 仍为 0.1.1；请下载下方 GitHub 安装包使用最新版。
+**v0.1.3** 加快了大范围格式设置、筛选后编辑、跨线程读取和 CSV 导入，修复了粘贴值占用动态数组溢出区域时的重算问题。详见[验收记录](docs/validation.md)。
 
 ## 安装发布包
 
-从 [GitHub Release v0.1.2](https://github.com/SamuelSupe/onlineexcel/releases/tag/v0.1.2) 下载 `onlineexcel-0.1.2.tgz`，然后在宿主应用中安装：
+从 [GitHub Release v0.1.3](https://github.com/SamuelSupe/onlineexcel/releases/tag/v0.1.3) 下载 `onlineexcel-0.1.3.tgz` 和 `SHA256SUMS` 到宿主应用根目录，在该目录校验并安装。
 
 ```sh
-npm install ./onlineexcel-0.1.2.tgz
+shasum -a 256 -c SHA256SUMS
+npm install ./onlineexcel-0.1.3.tgz
 npx onlineexcel-copy-assets public/onlineexcel
 ```
 
-然后通过 `import { createWorkbook, mountEditor } from "onlineexcel"` 接入，并配置 `workerUrl: "/onlineexcel/worker.js"`。发布包包含 ESM、浏览器脚本、Worker、类型声明和 React/Vue 可选入口。也可以从 [GitHub Releases](https://github.com/SamuelSupe/onlineexcel/releases) 下载 `.tgz`，使用 `npm install ./onlineexcel-0.1.2.tgz` 安装；离线分发包的校验文件见对应 Release 的 `SHA256SUMS`。`npm install onlineexcel` 目前仍安装 0.1.1。升级时须一起部署同版本的主库、Worker 和共享 chunk；0.1.2 使用 Worker 协议 2。
+然后通过 `import { createWorkbook, mountEditor } from "onlineexcel"` 接入，并配置 `workerUrl: "/onlineexcel/worker.js"`。发布包包含 ESM、浏览器脚本、Worker、类型声明和 React/Vue 可选入口。`npm install onlineexcel` 目前仍安装 0.1.1。0.1.3 沿用 Worker 协议 2，启动时会校验库版本，升级时须一起部署同版本的主库、Worker 和共享脚本。
 
 ## 本地运行
 
@@ -32,16 +33,19 @@ npm ci
 npm run dev
 ```
 
-打开 `http://127.0.0.1:5173/`。演示包含销售明细、跨表汇总、动态数组，以及百万单元格测试数据生成入口。已提交的编辑自动保存到本机 IndexedDB，刷新后可选择恢复草稿或使用当前内容；导出按钮用于保存独立文件。大表基准会暂停自动保存，保留进入基准前的草稿。
+打开 `http://127.0.0.1:5173/`。演示包含销售明细、跨表汇总、动态数组，以及百万单元格测试数据生成入口。已提交的编辑自动保存到本机 IndexedDB，刷新后可选择恢复草稿或使用当前内容；导出按钮用于保存独立文件。大表基准在独立标签页打开，不自动保存，也不影响原工作簿及待恢复草稿。撤销从用户的第一次编辑开始，不会撤销初始示例数据和格式。
 
 ```sh
 npm run check       # 类型检查、行为测试、库构建
 npm run functions   # 更新公式能力文档
 npm run bench       # 固定数据集的编辑、撤销/重做、重算、排序和 XLSX 基准
+npm run qa:serve    # 先构建，再启动浏览器验收页
 npm pack            # 生成可安装的 npm 包
 ```
 
-工程默认使用 OrbStack 跑测试；复现环境和实测记录见 [验证说明](docs/validation.md)。不需要服务器、数据库或云服务。
+在 OrbStack 中构建并启动验收页后，用本机 Chrome 打开 `http://127.0.0.1:5174/qa`。可单独运行集成检查。测量自动保存时先运行百万格基准，测帧率期间保持标签页可见。演示页、浏览器验收和命令行基准共用数据生成器。复现环境和实测记录见[验证说明](docs/validation.md)。
+
+验收服务默认监听本机回环地址。使用本地容器时，将端口映射为 `127.0.0.1:5174:5174`，在容器内运行 `OE_QA_HOST=0.0.0.0 npm run qa:serve`。服务会提供项目目录下的文件，仅用于本地开发。嵌入库本身无需额外的应用服务器、数据库或云服务。
 
 SDK 现已提供 Worker 工厂与资产复制工具、结构化错误、带版本快照、分块和记录 API、动态编辑器配置、宿主业务校验、自定义函数，以及 `onlineexcel/react` / `onlineexcel/vue` 可选组件。完整接入契约和示例见 [SDK 指南](docs/sdk.md)。
 
@@ -164,7 +168,9 @@ await editor.ready;
 
 公式解释器不使用 `eval` 或 `new Function`。严格 CSP 可使用 `script-src 'self'; worker-src 'self'; style-src 'nonce-随机值'` 并传入 `mountEditor(container, { workbook, styleNonce: '随机值' })`。本库不要求跨源隔离或 SharedArrayBuffer；仅发布包不需要 Vite 开发环境的额外 CSP 配置。
 
-通过容器 CSS 变量调整外观：`--oe-accent`、`--oe-accent-soft`、`--oe-border`、`--oe-text`、`--oe-muted`、`--oe-font`。`readOnly` 是编辑界面限制，不是权限系统；宿主仍可调用写入 API。
+在挂载容器上设置 `--oe-accent`、`--oe-accent-soft`、`--oe-border`、`--oe-text`、`--oe-muted`、`--oe-font` 可以调整编辑器外观。工具栏根据容器宽度收起部分文字，窄面板中可点击左右箭头或横向滚动查看其他命令。
+
+`readOnly` 仅限制编辑界面，宿主仍可调用写入 API。权限由宿主控制。
 
 ## License
 

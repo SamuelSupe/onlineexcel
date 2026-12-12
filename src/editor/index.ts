@@ -27,7 +27,7 @@ import {
 } from "../core/address";
 import { formatValue } from "../core/format";
 import { isError } from "../formula/values";
-import { parseCsv, writeCsv } from "../io/csv";
+import { parseCsv } from "../io/csv";
 import {
   Axis,
   COLUMN_HEADER,
@@ -37,6 +37,7 @@ import {
   validateZoom,
 } from "./geometry";
 import { cellBox, drawGrid, type RenderState } from "./renderer";
+import { coveredBy, viewportRanges } from "./viewport";
 import { css } from "./styles";
 import {
   labels,
@@ -207,11 +208,13 @@ function mountView(
   addSheet.title = t.addSheet;
   addSheet.setAttribute("aria-label", t.addSheet);
   addSheet.disabled = !!options.readOnly;
+  tabs.setAttribute("role", "tablist");
   sheetbar.append(addSheet, tabs);
   shell.append(sheetbar);
   const statusbar = element("div", "statusbar"),
     status = element("span", "", t.loading),
     stats = element("span", "stats"),
+    statsFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }),
     diagnosticsButton = element("button"),
     cancelOperation = element("button", "", t.cancel);
   cancelOperation.hidden = true;
@@ -240,7 +243,6 @@ function mountView(
   let width = 0,
     height = 0,
     frame = 0,
-    loadVersion = 0,
     selectedVersion = 0,
     isEditing = false,
     composing = false,
@@ -323,9 +325,6 @@ function mountView(
     width,
     height,
     dateSystem,
-    accent:
-      getComputedStyle(host).getPropertyValue("--oe-accent").trim() ||
-      "#16734c",
   });
   function render() {
     frame = 0;
@@ -339,12 +338,21 @@ function mountView(
     gridLayer.style.transform = `scale(${zoom})`;
     gridLayer.style.width = `${100 / zoom}%`;
     gridLayer.style.height = `${100 / zoom}%`;
-    width = Math.max(1, viewport.clientWidth / zoom - 14);
-    height = Math.max(1, viewport.clientHeight / zoom - 14);
+    // Leave room to grab overlay scrollbars and include that space in the
+    // scroll range so the final row and column can be fully revealed.
+    const w = scroll.clientWidth,
+      h = scroll.clientHeight;
+    width = Math.max(1, Math.min(w, scroll.offsetWidth - 12));
+    height = Math.max(1, Math.min(h, scroll.offsetHeight - 12));
+    if (sheet) {
+      spacer.style.width = columns.total + ROW_HEADER + w - width + "px";
+      spacer.style.height = rows.total + COLUMN_HEADER + h - height + "px";
+    }
     schedule();
     formulaHelp.position();
   }
   function resize() {
+    toolbar.resize();
     measureViewport();
     if (sheet) void run(() => fetchVisible());
   }
@@ -373,33 +381,37 @@ function mountView(
       sheet.hiddenColumns,
       DEFAULT_COLUMN,
     );
-    spacer.style.width = columns.total + ROW_HEADER + "px";
-    spacer.style.height = rows.total + COLUMN_HEADER + "px";
     canvas.setAttribute("aria-rowcount", String(sheet.rowCount));
     canvas.setAttribute("aria-colcount", String(sheet.columnCount));
   }
+  let tabsKey = "";
   function renderTabs() {
+    const visible = sheets.filter((s) => !s.hidden);
+    const key = JSON.stringify([
+      sheetId,
+      visible.map(({ id, name }) => [id, name]),
+    ]);
+    if (key === tabsKey) return;
+    tabsKey = key;
     tabs.replaceChildren();
-    for (const s of sheets.filter((s) => !s.hidden)) {
+    for (const { id, name } of visible) {
       const button = element(
         "button",
-        "sheet-tab" + (s.id === sheetId ? " selected" : ""),
-        s.name,
+        "sheet-tab" + (id === sheetId ? " selected" : ""),
+        name,
       );
       button.setAttribute("role", "tab");
-      button.setAttribute("aria-selected", String(s.id === sheetId));
+      button.setAttribute("aria-selected", String(id === sheetId));
       button.onpointerdown = (event) => {
         if (referenceSource()) event.preventDefault();
       };
       button.onclick = () =>
-        run(() =>
-          referenceSource() ? activateReference(s.id) : activate(s.id),
-        );
+        run(() => (referenceSource() ? activateReference(id) : activate(id)));
       button.ondblclick = () => run(() => action("rename"));
       button.oncontextmenu = (e) => {
         e.preventDefault();
         void run(async () => {
-          await activate(s.id);
+          await activate(id);
           showMenu(
             e.clientX - host.getBoundingClientRect().left,
             e.clientY - host.getBoundingClientRect().top,
@@ -408,6 +420,14 @@ function mountView(
         });
       };
       tabs.append(button);
+    }
+    const active = tabs.querySelector<HTMLElement>(".selected");
+    if (active) {
+      const start = active.offsetLeft,
+        end = start + active.offsetWidth;
+      if (start < tabs.scrollLeft) tabs.scrollLeft = start;
+      else if (end > tabs.scrollLeft + tabs.clientWidth)
+        tabs.scrollLeft = end - tabs.clientWidth;
     }
   }
   let refreshPromise: Promise<void> | undefined;
@@ -434,6 +454,10 @@ function mountView(
       sheetId = sheets.find((s) => !s.hidden)!.id;
       selection = { r1: 0, c1: 0, r2: 0, c2: 0 };
     }
+    if (sheet?.id !== sheetId) {
+      cells.clear();
+      selectionData = [];
+    }
     sheet = sheets.find((s) => s.id === sheetId)!;
     selection = {
       r1: Math.min(selection.r1, sheet.rowCount - 1),
@@ -443,20 +467,11 @@ function mountView(
     };
     geometry();
     renderTabs();
+    toolbar.setHistory(metadata.canUndo, metadata.canRedo);
     cachedRanges = [];
-    cells.clear();
     measureViewport();
     await fetchVisible(true);
     await updateSelection();
-    for (const [action, enabled] of [
-      ["undo", metadata.canUndo],
-      ["redo", metadata.canRedo],
-    ] as const)
-      root
-        .querySelectorAll<HTMLButtonElement>(`[data-action="${action}"]`)
-        .forEach((b) => {
-          b.disabled = !!options.readOnly || !enabled;
-        });
   }
   const sheetViews = new Map<
     string,
@@ -481,7 +496,11 @@ function mountView(
     await fetchVisible();
     canvas.focus();
   }
-  function visibleRanges(): Rect[] {
+  let viewportRequest:
+    | { sheetId: string; ranges: Rect[]; promise: Promise<void> }
+    | undefined;
+  async function fetchVisible(force = false) {
+    if (!sheet || destroyed || sheet.id !== sheetId) return;
     const vr = rows.visible(
         scroll.scrollTop,
         height - COLUMN_HEADER,
@@ -492,99 +511,48 @@ function mountView(
         width - ROW_HEADER,
         sheet.frozenColumns,
       );
-    const ranges: Rect[] = [];
-    const spans = (items: { index: number }[]) => {
-      const result: { start: number; end: number }[] = [];
-      for (const { index } of items) {
-        const last = result.at(-1);
-        if (last && index === last.end + 1) last.end = index;
-        else result.push({ start: index, end: index });
+    if (!force) {
+      const visible = viewportRanges(sheet, vr, vc);
+      if (visible.every((r) => coveredBy(cachedRanges, r))) {
+        // A scroll back into the cache supersedes a read already in flight.
+        viewportRequest = undefined;
+        return;
       }
-      return result;
-    };
-    for (const fr of [false, true])
-      for (const fc of [false, true]) {
-        const rs = vr.filter((r) => r.frozen === fr),
-          cs = vc.filter((c) => c.frozen === fc);
-        if (!rs.length || !cs.length) continue;
-        for (const r of spans(rs))
-          for (const c of spans(cs))
-            ranges.push({ r1: r.start, r2: r.end, c1: c.start, c2: c.end });
-      }
-    return ranges;
-  }
-  async function fetchVisible(force = false) {
-    if (!sheet || destroyed) return;
-    const visible = visibleRanges();
-    if (
-      !force &&
-      visible.every((r) =>
-        cachedRanges.some(
-          (c) => c.r1 <= r.r1 && c.c1 <= r.c1 && c.r2 >= r.r2 && c.c2 >= r.c2,
-        ),
-      )
-    )
-      return;
-    const version = ++loadVersion,
-      sid = sheetId;
-    const ranges = visible.map((r) => ({
-      r1: Math.max(0, r.r1 - 16),
-      r2: Math.min(sheet.rowCount - 1, r.r2 + 24),
-      c1: Math.max(0, r.c1 - 2),
-      c2: Math.min(sheet.columnCount - 1, r.c2 + 3),
-    }));
-    // Fetch merge anchors when the visible portion starts in the middle of a merged cell.
-    for (const merge of sheet.merges)
+      const pending = viewportRequest;
       if (
-        visible.some(
-          (v) =>
-            v.r1 <= merge.r2 &&
-            v.r2 >= merge.r1 &&
-            v.c1 <= merge.c2 &&
-            v.c2 >= merge.c1,
-        ) &&
-        !ranges.some((r) => contains(r, merge.r1, merge.c1))
+        pending?.sheetId === sheetId &&
+        visible.every((r) => coveredBy(pending.ranges, r))
       )
-        ranges.push({ r1: merge.r1, r2: merge.r1, c1: merge.c1, c2: merge.c1 });
-    // Hidden rows can put adjacent visible cells thousands of rows apart.
-    // Merge only overlapping overscan windows, then respect the Worker read limit.
-    const requests: Rect[] = [];
-    ranges.sort((a, b) => a.c1 - b.c1 || a.c2 - b.c2 || a.r1 - b.r1);
-    for (const range of ranges) {
-      const last = requests.at(-1);
-      if (
-        last &&
-        last.c1 === range.c1 &&
-        last.c2 === range.c2 &&
-        range.r1 <= last.r2 + 1
-      )
-        last.r2 = Math.max(last.r2, range.r2);
-      else requests.push({ ...range });
+        return pending.promise;
     }
-    const bounded: Rect[] = [];
-    for (const range of requests) {
-      const step = Math.max(1, Math.floor(200000 / (range.c2 - range.c1 + 1)));
-      for (let row = range.r1; row <= range.r2; row += step)
-        bounded.push({
-          ...range,
-          r1: row,
-          r2: Math.min(range.r2, row + step - 1),
-        });
-    }
-    const data = await Promise.all(
-      bounded.map((r) => workbook.getRegion(sid, r)),
-    );
-    if (destroyed || sid !== sheetId || version !== loadVersion) return;
-    const next = new Map<number, RegionCell>();
-    for (const result of data)
-      for (const cell of result.cells)
-        next.set(keyOf(cell.row, cell.column), cell);
-    cells = next;
-    cachedRanges = bounded;
-    schedule();
-    if (!isEditing && root.activeElement !== formulaInput) updateFormulaBar();
+    const sid = sheetId,
+      ranges = viewportRanges(sheet, vr, vc, true);
+    const promise = Promise.all(ranges.map((r) => workbook.getRegion(sid, r)))
+      .then((data) => {
+        if (
+          destroyed ||
+          sid !== sheetId ||
+          viewportRequest?.promise !== promise
+        )
+          return;
+        const next = new Map<number, RegionCell>();
+        for (const result of data)
+          for (const cell of result.cells)
+            next.set(keyOf(cell.row, cell.column), cell);
+        cells = next;
+        cachedRanges = ranges;
+        schedule();
+        if (!isEditing && root.activeElement !== formulaInput)
+          updateFormulaBar();
+      })
+      .finally(() => {
+        if (viewportRequest?.promise === promise) viewportRequest = undefined;
+      });
+    viewportRequest = { sheetId: sid, ranges, promise };
+    return promise;
   }
   const validationChoice = element("select", "validation-choice");
+  let validationValues: string[] | undefined;
   validationChoice.setAttribute("aria-label", t.chooseValue);
   validationChoice.hidden = true;
   viewport.append(validationChoice);
@@ -613,15 +581,19 @@ function mountView(
         contains(rule.range, selection.r1, selection.c1),
     );
     validationChoice.hidden = !validation || !!options.readOnly;
-    validationChoice.replaceChildren(element("option", "", t.chooseValue));
-    validationChoice.options[0].value = "";
-    for (const value of validation?.values ?? []) {
-      const option = element("option", "", value);
-      option.value = value;
-      validationChoice.append(option);
+    if (validationValues !== validation?.values) {
+      validationValues = validation?.values;
+      validationChoice.replaceChildren(element("option", "", t.chooseValue));
+      validationChoice.options[0].value = "";
+      for (const value of validationValues ?? []) {
+        const option = element("option", "", value);
+        option.value = value;
+        validationChoice.append(option);
+      }
     }
+    if (validationValues) validationChoice.selectedIndex = 0;
     if (!isEditing) formulaInput.value = editText(cell);
-    accessible.textContent = `${address(selection.r1, selection.c1)} ${cell ? formatValue(cell.value, cell.style, dateSystem) : ""}`;
+    accessible.textContent = `${address(selection.r1, selection.c1)} ${cell ? formatValue(cell.value, cell.displayStyle ?? cell.style, dateSystem) : ""}`;
     accessible.setAttribute("aria-rowindex", String(selection.r1 + 1));
     accessible.setAttribute("aria-colindex", String(selection.c1 + 1));
   }
@@ -644,47 +616,45 @@ function mountView(
     workbook.emit("selection", { sheetId, range });
     const count = (range.r2 - range.r1 + 1) * (range.c2 - range.c1 + 1);
     if (count > 100000) {
-      stats.textContent = `${count.toLocaleString(locale)} ${t.cells}`;
+      stats.title =
+        stats.textContent = `${count.toLocaleString(locale)} ${t.cells}`;
       selectionData = [];
+      toolbar.update([]);
       return;
     }
-    const result = cachedRanges.some(
-      (r) =>
-        r.r1 <= range.r1 &&
-        r.c1 <= range.c1 &&
-        r.r2 >= range.r2 &&
-        r.c2 >= range.c2,
-    )
-      ? {
-          cells: [...cells.values()]
-            .filter((c) => contains(range, c.row, c.column))
-            .sort((a, b) => a.row - b.row || a.column - b.column),
-        }
-      : await workbook.getRegion(sid, range);
+    const cached = coveredBy(cachedRanges, range);
+    let selected: RegionCell[];
+    if (!cached) selected = (await workbook.getRegion(sid, range)).cells;
+    else if (count === 1) {
+      const cell = cells.get(keyOf(range.r1, range.c1));
+      selected = cell ? [cell] : [];
+    } else {
+      selected = [...cells.values()]
+        .filter((c) => contains(range, c.row, c.column))
+        .sort((a, b) => a.row - b.row || a.column - b.column);
+    }
     if (destroyed || version !== selectedVersion || sid !== sheetId) return;
-    selectionData = result.cells;
+    selectionData = selected;
     selectionReady = true;
-    toolbar.update(
-      result.cells.map((c) => c.style),
-      result.cells.length < count,
-    );
-    const hiddenRows = new Set([
-      ...sheet.hiddenRows,
-      ...(sheet.filteredRows ?? []),
-    ]);
-    const hiddenColumns = new Set(sheet.hiddenColumns);
-    const values = result.cells.filter(
-        (c) =>
-          c.value !== null &&
-          !hiddenRows.has(c.row) &&
-          !hiddenColumns.has(c.column),
-      ),
-      numbers = values
-        .map((c) => c.value)
-        .filter((v): v is number => typeof v === "number"),
-      sum = numbers.reduce((a, b) => a + b, 0);
-    stats.textContent = values.length
-      ? `${t.count} ${values.length}${numbers.length ? `　${t.average} ${(sum / numbers.length).toLocaleString(locale, { maximumFractionDigits: 2 })}　${t.sum} ${sum.toLocaleString(locale, { maximumFractionDigits: 2 })}` : ""}`
+    toolbar.update(selected, selected.length < count);
+    let filled = 0,
+      numbers = 0,
+      sum = 0;
+    for (const cell of selected) {
+      if (
+        cell.value === null ||
+        !rows.size(cell.row) ||
+        !columns.size(cell.column)
+      )
+        continue;
+      filled++;
+      if (typeof cell.value === "number") {
+        numbers++;
+        sum += cell.value;
+      }
+    }
+    stats.title = stats.textContent = filled
+      ? `${t.count} ${filled}${numbers ? `　${t.average} ${statsFormat.format(sum / numbers)}　${t.sum} ${statsFormat.format(sum)}` : ""}`
       : t.help;
     if (!isEditing && root.activeElement !== formulaInput) updateFormulaBar();
   }
@@ -761,12 +731,10 @@ function mountView(
     };
   }
   function selectedCell() {
-    return (
-      cells.get(keyOf(selection.r1, selection.c1)) ??
-      selectionData.find(
-        (c) => c.row === selection.r1 && c.column === selection.c1,
-      )
-    );
+    const { r1, c1 } = selection;
+    const cell = cells.get(keyOf(r1, c1));
+    if (cell || cachedRanges.some((r) => contains(r, r1, c1))) return cell;
+    return selectionData.find((c) => c.row === r1 && c.column === c1);
   }
   function editText(cell?: RegionCell): string {
     if (cell?.formula) return cell.formula;
@@ -1010,38 +978,48 @@ function mountView(
     }
     shell.append(contextMenu);
   }
-  function clipboardText(): string {
+  function clipboardValues(
+    visibleRows: number[],
+    visibleColumns: number[],
+  ): string[][] {
     const lookup = new Map(
       selectionData.map((c) => [keyOf(c.row, c.column), c]),
     );
-    const data: InputValue[][] = [];
-    const hiddenRows = new Set([
-      ...sheet.hiddenRows,
-      ...(sheet.filteredRows ?? []),
-    ]);
-    const hiddenColumns = new Set(sheet.hiddenColumns);
-    for (let r = selection.r1; r <= selection.r2; r++) {
-      if (hiddenRows.has(r)) continue;
-      const row: InputValue[] = [];
-      for (let c = selection.c1; c <= selection.c2; c++) {
-        if (hiddenColumns.has(c)) continue;
+    const data: string[][] = [];
+    for (const r of visibleRows) {
+      const row: string[] = [];
+      for (const c of visibleColumns) {
         const cell = lookup.get(keyOf(r, c));
-        row.push(cell ? formatValue(cell.value, cell.style, dateSystem) : "");
+        row.push(
+          cell
+            ? formatValue(
+                cell.value,
+                cell.displayStyle ?? cell.style,
+                dateSystem,
+              )
+            : "",
+        );
       }
       data.push(row);
     }
-    return writeCsv(data, "\t").replace(/^\uFEFF/, "");
+    return data;
   }
   function captureClipboard(cut: boolean): ClipboardState {
     if (!selectionReady) throw new Error(t.clipboardLimit);
+    const visibleRows = rows.visibleIndices(selection.r1, selection.r2),
+      visibleColumns = columns.visibleIndices(selection.c1, selection.c2);
     return {
       book: options.workbook,
       sheetId,
       range: { ...selection },
       revision,
       cut,
-      ...createClipboardPayload(clipboardText()),
-      cells: structuredClone(selectionData),
+      ...createClipboardPayload(clipboardValues(visibleRows, visibleColumns)),
+      cells: structuredClone(
+        selectionData.filter(
+          (cell) => rows.size(cell.row) && columns.size(cell.column),
+        ),
+      ),
       validations: structuredClone(
         (sheet.validations ?? []).filter((rule) =>
           intersects(rule.range, selection),
@@ -1055,17 +1033,8 @@ function mountView(
       merges: sheet.merges
         .filter((merge) => intersects(merge, selection))
         .map((merge) => ({ ...merge })),
-      rows: Array.from(
-        { length: selection.r2 - selection.r1 + 1 },
-        (_, i) => selection.r1 + i,
-      ).filter(
-        (r) =>
-          !sheet.hiddenRows.includes(r) && !sheet.filteredRows?.includes(r),
-      ),
-      columns: Array.from(
-        { length: selection.c2 - selection.c1 + 1 },
-        (_, i) => selection.c1 + i,
-      ).filter((c) => !sheet.hiddenColumns.includes(c)),
+      rows: visibleRows,
+      columns: visibleColumns,
     };
   }
   function makeClipboard(cut: boolean): ClipboardState {
@@ -1079,44 +1048,22 @@ function mountView(
     canvas.style.cursor = paintSource ? "crosshair" : "cell";
   }
   on(toolbar.menu, "click", updatePainter);
+  function visibleTargets(axis: Axis, start: number, count: number) {
+    const indices = axis.visibleIndices(start, axis.count - 1, count);
+    if (indices.length !== count) throw new Error(t.selectionBounds);
+    return indices;
+  }
   async function applyPaint() {
     if (!paintSource || options.readOnly) return;
     const source = paintSource;
     const single =
       selection.r1 === selection.r2 && selection.c1 === selection.c2;
-    const visible = (
-      start: number,
-      end: number,
-      count: number | undefined,
-      max: number,
-      hidden: number[],
-    ) => {
-      const excluded = new Set(hidden),
-        result: number[] = [];
-      for (
-        let i = start;
-        i < max && (count !== undefined ? result.length < count : i <= end);
-        i++
-      )
-        if (!excluded.has(i)) result.push(i);
-      if (count !== undefined && result.length !== count)
-        throw new Error(t.selectionBounds);
-      return result;
-    };
-    const targetRows = visible(
-      selection.r1,
-      selection.r2,
-      single ? source.rows.length : undefined,
-      sheet.rowCount,
-      [...sheet.hiddenRows, ...(sheet.filteredRows ?? [])],
-    );
-    const targetColumns = visible(
-      selection.c1,
-      selection.c2,
-      single ? source.columns.length : undefined,
-      sheet.columnCount,
-      sheet.hiddenColumns,
-    );
+    const targetRows = single
+      ? visibleTargets(rows, selection.r1, source.rows.length)
+      : rows.visibleIndices(selection.r1, selection.r2);
+    const targetColumns = single
+      ? visibleTargets(columns, selection.c1, source.columns.length)
+      : columns.visibleIndices(selection.c1, selection.c2);
     await workbook.transaction([
       paintCommand(source, sheetId, targetRows, targetColumns),
     ]);
@@ -1124,7 +1071,7 @@ function mountView(
     updatePainter();
   }
   function zoomControl() {
-    const label = element("label", "zoom-control", t.zoom),
+    const label = element("label", "zoom-control"),
       control = element("select");
     control.setAttribute("aria-label", t.zoom);
     for (const value of [
@@ -1136,7 +1083,7 @@ function mountView(
     }
     control.value = String(zoom);
     control.onchange = () => void run(() => setZoom(Number(control.value)));
-    label.append(control);
+    label.append(element("span", "tool-text", t.zoom), control);
     return label;
   }
   async function setZoom(value: number) {
@@ -1214,26 +1161,16 @@ function mountView(
     transpose = false,
   ) {
     if (options.readOnly) return;
-    const table = html ? parseHtmlTable(html) : undefined;
-    const copied =
+    const sameText =
       clipboard &&
-      table?.token === clipboard.token &&
-      clipboard.text.replace(/\r\n/g, "\n") === text.replace(/\r\n/g, "\n")
+      (clipboard.text === text ||
+        clipboard.text.replace(/\r\n/g, "\n") === text.replace(/\r\n/g, "\n"));
+    const exact = sameText && html === clipboard?.html;
+    const table = html && !exact ? parseHtmlTable(html) : undefined;
+    const copied =
+      sameText && (exact || table?.token === clipboard?.token)
         ? clipboard
         : undefined;
-    const visibleTargets = (
-      start: number,
-      count: number,
-      max: number,
-      hidden: number[],
-    ) => {
-      const indices: number[] = [],
-        excluded = new Set(hidden);
-      for (let i = start; i < max && indices.length < count; i++)
-        if (!excluded.has(i)) indices.push(i);
-      if (indices.length !== count) throw new Error(t.selectionBounds);
-      return indices;
-    };
     if (copied && !copied.cut) {
       await workbook.transaction([
         {
@@ -1246,16 +1183,14 @@ function mountView(
           targetRow: selection.r1,
           targetColumn: selection.c1,
           targetRows: visibleTargets(
+            rows,
             selection.r1,
             transpose ? copied.columns.length : copied.rows.length,
-            sheet.rowCount,
-            [...sheet.hiddenRows, ...(sheet.filteredRows ?? [])],
           ),
           targetColumns: visibleTargets(
+            columns,
             selection.c1,
             transpose ? copied.rows.length : copied.columns.length,
-            sheet.columnCount,
-            sheet.hiddenColumns,
           ),
           merges: copied.merges,
           validations: copied.validations,
@@ -1282,17 +1217,11 @@ function mountView(
         copied.columns.length !== copied.range.c2 - copied.range.c1 + 1
       )
         throw new Error("Cut requires a contiguous visible selection");
-      const targetRows = visibleTargets(
-        selection.r1,
-        copied.rows.length,
-        sheet.rowCount,
-        [...sheet.hiddenRows, ...(sheet.filteredRows ?? [])],
-      );
+      const targetRows = visibleTargets(rows, selection.r1, copied.rows.length);
       const targetColumns = visibleTargets(
+        columns,
         selection.c1,
         copied.columns.length,
-        sheet.columnCount,
-        sheet.hiddenColumns,
       );
       if (
         targetRows.some((row, i) => row !== selection.r1 + i) ||
@@ -1343,16 +1272,14 @@ function mountView(
       c2: values[0].length - 1,
     };
     const targetRows = visibleTargets(
+      rows,
       selection.r1,
       transpose ? values[0].length : values.length,
-      sheet.rowCount,
-      [...sheet.hiddenRows, ...(sheet.filteredRows ?? [])],
     );
     const targetColumns = visibleTargets(
+      columns,
       selection.c1,
       transpose ? values.length : values[0].length,
-      sheet.columnCount,
-      sheet.hiddenColumns,
     );
     const formats: Command[] = [];
     if (mode === "all" && !sheet.protected)
@@ -1995,18 +1922,22 @@ function mountView(
     );
   });
   addSheet.onclick = () => run(() => action("addSheet"));
-  const updateDiagnostics = (count: number) =>
+  const updateDiagnostics = (count: number) => {
+    const text = t.diagnostics + (count ? " · " + count : "");
+    diagnosticsButton.title = text;
+    diagnosticsButton.setAttribute("aria-label", text);
     diagnosticsButton.replaceChildren(
       icon("diagnostics"),
-      element("span", "", t.diagnostics + (count ? " · " + count : "")),
+      element("span", "", text),
     );
+  };
   updateDiagnostics(0);
   diagnosticsButton.className = "tool-button";
   diagnosticsButton.onclick = () => run(() => action("diagnostics"));
   unsubscribers.push(
     workbook.on("change", () => {
       cachedRanges = [];
-      loadVersion++;
+      viewportRequest = undefined;
       selectedVersion++;
       selectionReady = false;
       void run(refresh);

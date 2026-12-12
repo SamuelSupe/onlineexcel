@@ -261,3 +261,89 @@ Fresh release checks:
 - Package contents include both READMEs, the two English screenshots, browser/Worker assets, declarations, and the framework adapters. Final distribution verification compares runtime/source bytes with the browser-tested archive and checks SHA-256 before publication.
 
 These checks do not remeasure the million-cell performance baseline or repeat the independent openpyxl fixture run. Those results retain their October 3 scope above. Desktop Excel, other browsers, operating-system IME candidate windows, and whole-browser peak memory remain unverified.
+
+## Demo bug fixes (2026-10-15)
+
+Two defects were reproduced in local Chrome: Undo removed the seeded guide header formatting before any user edit, and opening the large-sheet benchmark while draft recovery was pending replaced its button label with `Resolve saved draft recovery before saving`. Inspection also found that the benchmark copied the current sheet's optional metadata and disposed autosave before import succeeded.
+
+The demo now imports its seeded document before mounting the editor, so undo history starts with the user's edits. The benchmark opens a separate tab with a fresh workbook and no persistence controller. This leaves the original workbook, filters, protection settings, and stored recovery draft independent of benchmark loading or failure. The new tab preserves the requested editor locale. Startup failures show a retry action instead of leaving an empty editor area.
+
+Verification in this round:
+
+- OrbStack / Linux arm64 / Node 24: TypeScript checking, all 228 existing behavior tests, and ESM/IIFE/Worker/adapter/declaration builds passed. The container used the existing trusted CA certificate after an initial npm certificate-chain error; TLS verification remained enabled.
+- Local Chrome: the complete built-package integration suite passed, including eight new demo assertions covering initial history, sample formatting, first-edit undo/redo, and cross-sheet recalculation. Existing clipboard, formula assistance, five-language, office-operation, persistence, cancellation, and file round-trip checks also passed.
+- Actual demo interaction: changed E2 from 10 to 20 and observed G2 = 25,600; pasted two values and calculated their sum as 5; checked `=` guidance, undo/redo, explicit save, refresh, and draft restoration. Opened the benchmark with recovery pending, navigated to J50000, and observed its SUM formula and calculated result. The original draft then restored successfully with the earlier edit intact. Demo, benchmark, and integration-page console checks reported no application warnings or errors.
+- The million-cell demo loaded successfully. This was a functional check, not a fresh FPS, P95 latency, or peak-memory acceptance run. Desktop Excel, system IME candidate windows, other browsers, and the standalone React/Vue host examples were not revalidated in this round.
+
+Only local demo code, regression checks, and documentation changed. No new release or npm publication was performed.
+
+## v0.1.3 发布前的优化验证（2026-12-12）
+
+本轮以开始工作时的本地工作区为基线（`9ccf511` 加已有演示页改动）。测量时两份工作区的 SDK 版本均为 0.1.2，Worker 协议均为 2。以下性能数据采集于更新版本号之前。正式发布包的验证单独记录在文末。
+
+### 功能与集成
+
+- 在 OrbStack 的 Linux arm64 容器中用 Node 24.21.0 执行 `npm run check`，类型检查、239 项测试（模型 45、公式 161、运行时 19、文件 14）以及 ESM、IIFE、Worker、框架适配器和类型声明构建全部通过。
+- 粘贴区域同时包含原动态数组公式和占用溢出位置的新值时，编辑器会保留新值，公式返回 `#SPILL!`，引用该位置的公式同步更新。回归覆盖单行和 3,001 行写入、撤销、重做、跨表批量计算与失败回滚。值读取验证了空白、`0`、`false`、错误值、旧 Worker 返回格式和分块版本冲突。
+- 使用 `scripts/interop.py`、`scripts/interop.ts` 和 openpyxl 3.1.5 独立核对了 XLSX 往返后的数值、公式及其缓存、1904 日期系统、名称、冻结、样式、验证规则、保护、隐藏表，以及表格、批注、图片和图表的保留情况。部分包元数据和打印设置等仍会产生兼容性提示。
+- 临时目录中实际安装本地 `npm pack` 生成的包，ESM/IIFE 导出、子路径、文件往返和 TypeScript 消费端检查通过。示例生产构建的原生 JavaScript、React StrictMode、Vue、Worker 扩展及严格 CSP 检查通过。安装后 `dist` 与本次构建逐文件比对一致。
+- 生产示例按需加载 React 和 Vue。入口脚本由 506,602 字节降至 220,304 字节，加载全部框架后的脚本合计为 513,179 字节（两版均不计独立 Worker）。首个脚本缩小 56.5%，加载两个框架后脚本总量增加 1.3%。库本身的 IIFE 从 384,457 增至 391,120 字节。
+
+### Chrome 159
+
+用本机 Chrome 打开 OrbStack 提供的 `/qa` 构建页，182 项检查全部通过。另在 390 和 740 CSS 像素宽的嵌入面板上检查了工具栏、工作表区域和窄屏布局。构建页和安装示例均未观察到控制台错误或警告。
+
+百万格测试的画布为 1,237 × 489 CSS 像素，DPR 为 2。普通编辑和筛选后编辑各 30 次，计时到编辑器显示已提交的值并再经过一帧。普通与带数字格式滚动各 180 帧。编辑反馈 P95 目标为不超过 100 ms，滚动目标为至少 50 帧/秒。
+
+| 轮次 | Worker 加载（ms） | 普通编辑 P95（ms） | 筛选后 P95（ms） | 保存时 P95（ms） | 普通滚动（帧/秒） | 带格式滚动（帧/秒） | 读取 20 万格（ms） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 初次，滚动未达标 | 10,247.5 | 26.5 | 25.0 | 未测 | 120.0 | 33.5 | 61.3 |
+| 刷新后通过 | 1,183.9 | 16.9 | 21.8 | 58.2 | 120.3 | 120.8 | 56.3 |
+| 同页再次通过 | 1,205.0 | 17.0 | 17.7 | 33.9 | 120.0 | 119.9 | 45.2 |
+
+初次测试期间观察到浏览器活动窗口切换，无法确定低帧率的原因。随后一次重试停留在加载提示，刷新前未取得结果，因此没有纳入计时表。刷新后的两轮分别在保存期间连续编辑 20 次，均验证了单元格和公式完整、最新版本已保存，取消编码后仍可读出上一条持久化记录。两轮压力测试后，182 项交互检查再次全部通过。
+
+### 百万格对照
+
+[本轮测量数据](performance-2026-12-12.json)保留分组数据、统计口径和环境信息。工作表有 10 万行、100 列，前 10 列共 100 万个非空单元格，其中 5 万条公式。在同一容器中，按基线、本轮、本轮、基线的顺序启动独立进程。下表按每版各操作的所有样本取中位数，耗时单位为 ms。负值表示耗时减少。
+
+| 操作 | 每版样本数 | 基线 | 本轮 | 耗时变化 |
+| --- | ---: | ---: | ---: | ---: |
+| 修改 10 万格数字格式 | 6 | 2,346.2 | 145.2 | -93.8% |
+| 撤销上述格式 | 6 | 1,746.4 | 62.7 | -96.4% |
+| 重做上述格式 | 6 | 1,732.9 | 70.5 | -95.9% |
+| 从 B2 识别连续数据区 | 6 | 872.4 | 129.7 | -85.1% |
+| 在筛选列改单个值 | 50 | 4.56 | 0.16 | -96.6% |
+| 跨线程读取 20 万个计算值 | 10 | 494.0 | 116.1 | -76.5% |
+| 跨线程读取单列 10 万个值 | 10 | 207.2 | 40.6 | -80.4% |
+| 按记录读取 5 万格 | 10 | 119.2 | 45.4 | -61.9% |
+| 导入 2 万行百分比和日期 CSV | 6 | 2,366.7 | 313.6 | -86.7% |
+| 导出指定 10 × 10 区域 CSV | 10 | 150.58 | 2.75 | -98.2% |
+
+格式操作交替设置 `B1:B100000` 的小数位数，逐次检查撤销和重做后的公式结果。筛选条件为 B 列 ≥ 50，在 B1000 写入命中和未命中的值并核对行可见性。跨线程读取通过 Node `worker_threads` 传递消息，预热一次后计时。记录读取每块 1,000 行，共 5,000 行、10 列。CSV 通过同进程 Worker 队列，不含跨线程复制。导入写入 P1:Q20000，每次检查末行值和日期格式后撤销，导出读取 A1:J10。
+
+`npm run bench` 每版运行两次，均往返 1,000,000 格，核对 100 个抽样行，文件均为 4,285,289 字节。进程峰值 RSS 中位数从 1,892.5 降至 1,779.8 MiB，涵盖初始数据、历史、排序、导出、导入和重建的模型。排序从 7.04 降至 5.22 秒，解析 XLSX 从 8.10 降至 6.65 秒，导出从 6.00 变为 5.88 秒。
+
+同一套基准下，初次建模从 2.81 增至 3.48 秒，依赖重建从 0.74 增至 1.21 秒，全量重算从 1.00 增至 1.08 秒。模型层单格编辑 P95 从 3.64 增至 3.85 ms，撤销 P95 从 1.06 增至 1.38 ms。每版只有两次整套运行，且每次只撤销 5 步。两个版本的测量期间还有其他本机任务运行，不宜将这些读数外推到其他设备或负载。
+
+### 独立复核
+
+- 将优化前后两个同版本构建的客户端与 Worker 交叉配对，四种组合在 Node 线程间全部通过。检查了空白和错误值、公式与溢出归属、样式、分块读取版本冲突、读取上限和撤销。正式发布后主库与 Worker 的版本必须一致。
+- 按相同顺序交替测试两版，预热 100 轮后每版执行 2,000 轮写入、撤销和重做，每步核对公式。模型层 P95 依次从 0.123、0.075、0.069 ms 变为 0.112、0.062、0.059 ms，不含消息传递和绘制。另做 20 轮筛选测试，批量修改 500 个筛选值的中位耗时从 3.70 降至 1.69 ms。
+- 每版 8 次独立建模并验证 496 个公式结果。初次建模为 1.97 和 1.90 秒，依赖重建为 582 和 591 ms，全量重算为 723 和 600 ms。结合整套运行的结果，暂不认定建模、依赖重建或全量重算能稳定加速。
+- 每版各计算 6 次 `SUM(B1:I100000)`，结果均为 39,996,000。耗时从 782 降至 695 ms，执行前强制 GC 到执行后采样的堆增量从 86.35 降至 30.55 MiB。此处测量的是采样差值，不能据此推算峰值。
+- 预热后另做 8 组配对重算，在重建依赖和强制 GC 后开始计时。全量重算中位耗时从 698 变为 654 ms，主线程 CPU 用时从 688 变为 639 ms。
+- 用同一份 6,136,675 字节的未排序 XLSX，每版分别读取 4 次。每隔 97 行核对全部 10 列，按 B 列降序排序后，检查全部行的顺序和 5 万个公式结果。解析耗时为 7.42 和 7.57 秒，建模为 2.10 和 1.98 秒，排序为 4.89 和 3.87 秒，导出为 3.76 和 3.52 秒。8 次导出均为 4,284,162 字节，逐项校验解压后各部分的 SHA-256，内容一致。此处使用了相同输入，未执行整套基准中的 50 次编辑，输出文件大小因此与整套基准不同。两种流程里排序均有改善，文件解析和导出仍有波动。
+- 在独立进程里重复读取上述文件，每版各两次，强制 GC 后采样。保留解析快照时，Node 堆内存从 190.7 降至 160.2 MiB，同时保留快照和工作簿模型时，从 338.5 降至 268.7 MiB。另在空表上给 100 万格设置再取消粗体，保留两条撤销记录，堆内存从 336.3 降至 290.6 MiB。
+
+复现标准基准时，在 OrbStack 中执行 `npm run check` 和 `npm run bench`。再运行 `npm run qa:serve`，在 Chrome 的 `/qa` 页面依次运行交互、百万格性能和自动保存检查。标准命令不包含上述临时对照脚本。性能采样来自共享机器。未验证桌面 Excel、其他浏览器、系统输入法候选窗及整个浏览器进程的峰值内存。
+
+## Release verification: v0.1.3 (2026-12-12)
+
+[GitHub Release v0.1.3](https://github.com/SamuelSupe/onlineexcel/releases/tag/v0.1.3) includes the demo fixes and the large-workbook optimizations above. Use the release archive and its matching `SHA256SUMS`. The npm registry still serves 0.1.1.
+
+- A clean installation from the lockfile in OrbStack (Linux arm64, Node 24.21.0) passed TypeScript checks, all 239 tests, and production builds. Regenerating the 187-function catalog produced identical JSON and Markdown files.
+- Chrome passed 182 editor checks with zero page errors. An independent installation of the 0.1.3 archive passed ESM/IIFE export parity, XLSX round-trip, and TypeScript consumer checks. The production example passed 35 checks in Chrome, including JavaScript, React StrictMode, Vue, and Worker extensions under strict CSP. Neither page logged warnings or errors.
+- Both the 0.1.2 and 0.1.3 clients initialized and calculated correctly with their matching Workers in Node worker threads. Both mixed-version combinations failed at initialization with `PROTOCOL_MISMATCH` as expected. Deploy the main library, Worker, and shared chunks together even though both releases use protocol 2.
+
+The million-cell measurements and openpyxl results above were obtained before the version bump. Release verification did not repeat those runs or test desktop Excel, other browsers, or system IME candidate windows.

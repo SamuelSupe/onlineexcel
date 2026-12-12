@@ -1,21 +1,24 @@
 import type { CellStyle, Rect } from "../core/types";
 import { keyOf } from "../core/address";
-import { parseCsv } from "../io/csv";
+import { writeCsv } from "../io/csv";
 
 export interface ClipboardPayload {
   text: string;
   html: string;
 }
 
-export function createClipboardPayload(text: string) {
+export function createClipboardPayload(rows: string[][]) {
   const token = crypto.randomUUID();
-  const table = document.createElement("table");
-  table.dataset.onlineexcelClipboard = token;
-  for (const values of parseCsv(text, "\t")) {
-    const row = table.insertRow();
-    for (const value of values) row.insertCell().textContent = value;
-  }
-  return { text, html: table.outerHTML, token };
+  const text = writeCsv(rows, "\t").slice(1);
+  const body = rows.map((values) => {
+    const cells = values.map(
+      (value) =>
+        `<td>${value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</td>`,
+    );
+    return `<tr>${cells.join("")}</tr>`;
+  });
+  const html = `<table data-onlineexcel-clipboard="${token}"><tbody>${body.join("")}</tbody></table>`;
+  return { text, html, token };
 }
 
 export async function writeClipboard(data: ClipboardPayload): Promise<void> {

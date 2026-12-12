@@ -1,15 +1,18 @@
 # 宿主集成与 SDK 契约
 
-本文对应 GitHub Release 0.1.2。npm registry 仍为 0.1.1；最新版需先从 GitHub Release 下载安装包。原有 API 保持可用；React 和 Vue 是独立可选入口，核心包仍只依赖 fflate 和 saxes。
+本文对应 GitHub Release 0.1.3。npm registry 仍为 0.1.1。原有 API 保持可用，React 和 Vue 是独立可选入口，核心包仍只依赖 fflate 和 saxes。
 
 ## 安装与 Worker 部署
 
+从 [GitHub Release v0.1.3](https://github.com/SamuelSupe/onlineexcel/releases/tag/v0.1.3) 下载安装包和 `SHA256SUMS` 到宿主应用根目录，校验后安装。
+
 ```sh
-npm install ./onlineexcel-0.1.2.tgz
+shasum -a 256 -c SHA256SUMS
+npm install ./onlineexcel-0.1.3.tgz
 npx onlineexcel-copy-assets public/onlineexcel
 ```
 
-从 [GitHub Release v0.1.2](https://github.com/SamuelSupe/onlineexcel/releases/tag/v0.1.2) 下载上述安装包。0.1.2 使用 Worker 协议 2，主库与 Worker 必须来自同一个版本。
+0.1.3 使用 Worker 协议 2，主库与 Worker 必须来自同一个版本。
 
 命令复制浏览器脚本、Worker 和依赖的 chunk 文件，不删除目标目录已有文件。每次更新安装包后重新复制，整组资源一起部署；Worker 必须由同源地址或符合浏览器策略的部署路径加载，不能通过 `file://` 运行。
 
@@ -206,7 +209,9 @@ const result = await workbook.writeChunks(sheetId, "A1", asyncMatrixSource, {
 
 列 key 必须非空且唯一。写入接受 string / number / boolean / null，缺失字段转 null，默认把 `=...` 当文本，避免外部业务数据变成公式。日期请显式转换为日期序列值并设置格式。读取区域不自动跳过表头；错误单元格返回 `{error}`。
 
-每块最多 200,000 个单元格。readChunks/readRecords 默认 `consistent=true`，后续块遇到其他操作改变版本时拒绝，已经交付的块由宿主丢弃或重试整个读取；设 false 可以接受实时变化。读取不复制整本工作簿。
+只读计算结果时，`getValues` 和 `readRecords` 从 Worker 取回按行排列的值，省去公式文本和样式的跨线程复制。空白位置仍返回 `null`，数值 0、布尔值 `false` 和错误对象都会保留。需要单元格坐标、公式、样式及版本号时使用 `getRegion` 或 `readChunks`。
+
+每块最多 200,000 个单元格。`readChunks` 和 `readRecords` 默认使用 `consistent: true`。首块确定版本，后续块若遇到版本变化，读取会以 `REVISION_CONFLICT` 拒绝，宿主应丢弃已收到的块并按需重试整个范围。明确允许混合版本时可以传入 `consistent: false`。分块读取不会复制整本工作簿。
 
 writeChunks 支持 Iterable 或 AsyncIterable 矩阵源，逐块发送；每块一个原子事务和撤销步骤。失败或取消不撤回已成功的块，错误 `details.committed` 给出 rows、chunks、revision。需要整体原子性时，使用一次 setRecords/setValues/transaction 或导入快照。库不暗中缓存整个流以假装低内存的整体原子事务。
 

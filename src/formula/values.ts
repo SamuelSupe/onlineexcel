@@ -67,18 +67,25 @@ export function* flatten(
     } else yield v;
   }
 }
-export function numbers(values: Value[], includeLogical = false): number[] {
-  const out: number[] = [];
+export function forEachNumber(
+  values: Value[],
+  visit: (n: number) => void,
+  includeLogical = false,
+): void {
   for (const value of values) {
     const ranged = isArray(value);
     for (const v of flatten([value], true)) {
       if (isError(v)) throw v;
-      if (typeof v === "number") out.push(v);
+      if (typeof v === "number") visit(v);
       else if (includeLogical && v !== null)
-        out.push(typeof v === "boolean" ? +v : 0);
-      else if (!ranged && v !== null && v !== "") out.push(number(v));
+        visit(typeof v === "boolean" ? +v : 0);
+      else if (!ranged && v !== null && v !== "") visit(number(v));
     }
   }
+}
+export function numbers(values: Value[], includeLogical = false): number[] {
+  const out: number[] = [];
+  forEachNumber(values, (n) => out.push(n), includeLogical);
   return out;
 }
 export function matrix(rows: Scalar[][]): ArrayValue {

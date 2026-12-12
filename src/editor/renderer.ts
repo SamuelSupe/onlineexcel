@@ -3,6 +3,12 @@ import type { Rect, RegionCell, SheetMeta } from "../core/types";
 import { columnName, contains, keyOf } from "../core/address";
 import { formatValue } from "../core/format";
 import { Axis, COLUMN_HEADER, ROW_HEADER } from "./geometry";
+import {
+  applyCellFont,
+  cellAlignment,
+  cellLines,
+  DEFAULT_TEXT_COLOR,
+} from "./cell-style";
 export interface RenderState {
   zoom?: number;
   sheet: SheetMeta;
@@ -16,7 +22,6 @@ export interface RenderState {
   width: number;
   height: number;
   dateSystem: 1900 | 1904;
-  accent: string;
 }
 export function cellBox(
   row: number,
@@ -37,6 +42,9 @@ export function cellBox(
   };
 }
 export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
+  const theme = getComputedStyle(canvas),
+    accent = theme.getPropertyValue("--oe-accent").trim() || "#16734c",
+    soft = theme.getPropertyValue("--oe-accent-soft").trim() || "#e3f0e8";
   const { width, height, rows, columns, sheet, selection, cells } = state,
     dpr = (window.devicePixelRatio || 1) * (state.zoom ?? 1);
   if (
@@ -45,9 +53,10 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
   ) {
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
-    canvas.style.width = width + "px";
-    canvas.style.height = height + "px";
   }
+  if (canvas.style.width !== width + "px") canvas.style.width = width + "px";
+  if (canvas.style.height !== height + "px")
+    canvas.style.height = height + "px";
   const ctx = canvas.getContext("2d")!;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
@@ -77,17 +86,16 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
       ctx.beginPath();
       ctx.rect(left, top, right - left, bottom - top);
       ctx.clip();
-      const paintedMerges = new Set<number>();
-      for (const r of visibleRows.filter((r) => r.frozen === frozenRow))
-        for (const c of visibleColumns.filter(
-          (c) => c.frozen === frozenColumn,
-        )) {
-          const mergeIndex = sheet.merges.findIndex((m) =>
-              contains(m, r.index, c.index),
-            ),
-            merge = sheet.merges[mergeIndex];
-          if (merge && paintedMerges.has(mergeIndex)) continue;
-          if (merge) paintedMerges.add(mergeIndex);
+      const paintedMerges = new Set<Rect>(),
+        paneColumns = visibleColumns.filter((c) => c.frozen === frozenColumn);
+      for (const r of visibleRows.filter((r) => r.frozen === frozenRow)) {
+        const merges = sheet.merges.length
+          ? sheet.merges.filter((m) => m.r1 <= r.index && m.r2 >= r.index)
+          : sheet.merges;
+        for (const c of paneColumns) {
+          const merge = merges.find((m) => m.c1 <= c.index && m.c2 >= c.index);
+          if (merge && paintedMerges.has(merge)) continue;
+          if (merge) paintedMerges.add(merge);
           const row = merge?.r1 ?? r.index,
             col = merge?.c1 ?? c.index,
             cell = cells.get(keyOf(row, col)),
@@ -101,8 +109,10 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
           ctx.fillStyle = style.background ?? "#fff";
           ctx.fillRect(box.x, box.y, box.width, box.height);
           if (contains(selection, r.index, c.index)) {
-            ctx.fillStyle = "rgba(22,115,76,0.065)";
+            ctx.fillStyle = accent;
+            ctx.globalAlpha = 0.065;
             ctx.fillRect(box.x, box.y, box.width, box.height);
+            ctx.globalAlpha = 1;
           }
           ctx.strokeStyle = "#e8ece9";
           ctx.lineWidth = 1;
@@ -126,14 +136,7 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
           }
           if (!cell || cell.value === null) continue;
           const text = formatValue(cell.value, style, state.dateSystem),
-            align =
-              style.align ??
-              (typeof cell.value === "number"
-                ? "right"
-                : typeof cell.value === "boolean"
-                  ? "center"
-                  : "left");
-          const fontSize = ((style.fontSize ?? 10) * 4) / 3;
+            align = cellAlignment(cell);
           ctx.save();
           ctx.beginPath();
           ctx.rect(
@@ -143,11 +146,11 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
             Math.max(0, box.height - 4),
           );
           ctx.clip();
-          ctx.font = `${style.italic ? "italic " : ""}${style.bold ? "600 " : ""}${fontSize}px ${style.fontFamily ?? "Arial, sans-serif"}`;
+          const fontSize = applyCellFont(ctx, style);
           ctx.fillStyle =
             formatColor(cell?.value, style.numberFormat) ??
             style.color ??
-            "#293b32";
+            DEFAULT_TEXT_COLOR;
           ctx.textAlign = align;
           ctx.textBaseline = "middle";
           const x =
@@ -156,22 +159,11 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
               : align === "center"
                 ? box.x + box.width / 2
                 : box.x + 8;
-          const lines: string[] = [];
-          for (const original of text.split("\n")) {
-            if (!style.wrap) {
-              lines.push(original);
-              continue;
-            }
-            let line = "";
-            for (const char of original) {
-              if (line && ctx.measureText(line + char).width > box.width - 16) {
-                lines.push(line);
-                line = "";
-              }
-              line += char;
-            }
-            lines.push(line);
-          }
+          const lines = cellLines(
+            ctx,
+            text,
+            style.wrap ? box.width - 16 : undefined,
+          );
           const lineHeight = fontSize * 1.35,
             blockHeight = lines.length * lineHeight;
           let y =
@@ -200,9 +192,10 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
           }
           ctx.restore();
         }
+      }
       const start = cellBox(selection.r1, selection.c1, state),
         end = cellBox(selection.r2, selection.c2, state);
-      ctx.strokeStyle = state.accent;
+      ctx.strokeStyle = accent;
       ctx.lineWidth = 2;
       ctx.strokeRect(
         start.x + 1,
@@ -210,7 +203,7 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
         end.x + end.width - start.x - 2,
         end.y + end.height - start.y - 2,
       );
-      ctx.fillStyle = state.accent;
+      ctx.fillStyle = accent;
       ctx.fillRect(end.x + end.width - 4, end.y + end.height - 4, 7, 7);
       if (state.reference) {
         const start = cellBox(state.reference.r1, state.reference.c1, state),
@@ -247,7 +240,7 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
     for (const c of visibleColumns.filter((c) => c.frozen === frozen)) {
       const x = ROW_HEADER + c.start;
       if (c.index >= selection.c1 && c.index <= selection.c2) {
-        ctx.fillStyle = "#e3f0e8";
+        ctx.fillStyle = soft;
         ctx.fillRect(x, 0, c.size, COLUMN_HEADER);
       }
       ctx.fillStyle = "#65786d";
@@ -261,7 +254,7 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
         ctx.fillStyle = sheet.filter.rules.some(
           (rule) => rule.column === c.index,
         )
-          ? state.accent
+          ? accent
           : "#65786d";
         ctx.fillText("▾", x + c.size - 15, COLUMN_HEADER / 2);
       }
@@ -280,7 +273,7 @@ export function drawGrid(canvas: HTMLCanvasElement, state: RenderState): void {
     for (const r of visibleRows.filter((r) => r.frozen === frozen)) {
       const y = COLUMN_HEADER + r.start;
       if (r.index >= selection.r1 && r.index <= selection.r2) {
-        ctx.fillStyle = "#e3f0e8";
+        ctx.fillStyle = soft;
         ctx.fillRect(0, y, ROW_HEADER, r.size);
       }
       ctx.fillStyle = "#65786d";

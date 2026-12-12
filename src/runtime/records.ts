@@ -1,4 +1,5 @@
 import type { Workbook } from "./client";
+import type { ValueBlock } from "../core/queries";
 import type {
   ChangeEvent,
   InputValue,
@@ -50,12 +51,39 @@ export interface ReadChunkOptions extends OperationOptions {
   /** true (default) rejects concurrent changes instead of returning mixed revisions. */
   consistent?: boolean;
 }
-export async function* readChunks(
+export async function readValueRows(
   workbook: Workbook,
   sheetId: string,
+  range: Rect,
+  options?: OperationOptions,
+  expectedRevision?: number,
+) {
+  const result = await workbook.request<ValueBlock | Region>(
+    "region",
+    { sheetId, range, valuesOnly: true, expectedRevision },
+    options,
+  );
+  const width = range.c2 - range.c1 + 1;
+  const flat = "values" in result ? result.values : undefined;
+  const rows = new Array<Scalar[]>(range.r2 - range.r1 + 1);
+  for (let r = 0; r < rows.length; r++) {
+    const row = (rows[r] = Array<Scalar>(width));
+    const offset = r * width;
+    if (!flat || offset >= flat.length) row.fill(null);
+    else for (let c = 0; c < width; c++) row[c] = flat[offset + c] ?? null;
+  }
+  // A cached protocol-2 Worker may still return the full sparse region.
+  if ("cells" in result)
+    for (const cell of result.cells)
+      rows[cell.row - range.r1][cell.column - range.c1] = cell.value;
+  return { rows, revision: result.revision };
+}
+
+async function* readBlocks<T extends { revision: number }>(
   range: string | Rect,
-  options: ReadChunkOptions = {},
-): AsyncGenerator<Region> {
+  options: ReadChunkOptions,
+  read: (part: Rect, expectedRevision?: number) => Promise<T>,
+): AsyncGenerator<T> {
   const area = parseRange(range),
     width = area.c2 - area.c1 + 1;
   const size =
@@ -68,18 +96,27 @@ export async function* readChunks(
     );
   let revision: number | undefined;
   for (let row = area.r1; row <= area.r2; row += size) {
-    const chunk = await workbook.request<Region>(
-      "region",
-      {
-        sheetId,
-        range: { ...area, r1: row, r2: Math.min(area.r2, row + size - 1) },
-        expectedRevision: options.consistent === false ? undefined : revision,
-      },
-      options,
+    const chunk = await read(
+      { ...area, r1: row, r2: Math.min(area.r2, row + size - 1) },
+      options.consistent === false ? undefined : revision,
     );
     revision = chunk.revision;
     yield chunk;
   }
+}
+export function readChunks(
+  workbook: Workbook,
+  sheetId: string,
+  range: string | Rect,
+  options: ReadChunkOptions = {},
+): AsyncGenerator<Region> {
+  return readBlocks(range, options, (part, expectedRevision) =>
+    workbook.request<Region>(
+      "region",
+      { sheetId, range: part, expectedRevision },
+      options,
+    ),
+  );
 }
 export async function* readRecords(
   workbook: Workbook,
@@ -95,15 +132,11 @@ export async function* readRecords(
       "INVALID_ARGUMENT",
       "Columns must match range width",
     );
-  for await (const chunk of readChunks(workbook, sheetId, area, options)) {
-    const values = Array.from(
-      { length: chunk.range.r2 - chunk.range.r1 + 1 },
-      () => Array<Scalar>(columns.length).fill(null),
-    );
-    for (const cell of chunk.cells)
-      values[cell.row - chunk.range.r1][cell.column - chunk.range.c1] =
-        cell.value;
-    yield values.map((row) =>
+  const chunks = readBlocks(area, options, (part, expectedRevision) =>
+    readValueRows(workbook, sheetId, part, options, expectedRevision),
+  );
+  for await (const { rows } of chunks) {
+    yield rows.map((row) =>
       Object.fromEntries(
         columns.map((column, index) => [column.key, row[index]]),
       ),

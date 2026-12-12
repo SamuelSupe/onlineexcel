@@ -8,14 +8,7 @@ import {
   type EditorConfiguration,
   type Workbook,
 } from "onlineexcel";
-import {
-  OnlineExcel as ReactExcel,
-  type EditorHandle,
-} from "onlineexcel/react";
-import { OnlineExcel as VueExcel } from "onlineexcel/vue";
-import { createElement, StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { createApp, h, shallowRef, nextTick } from "vue";
+import type { EditorHandle } from "onlineexcel/react";
 const asset = (name: string) =>
   new URL("./onlineexcel/" + name, document.baseURI).href;
 const workbookOptions = {
@@ -281,6 +274,9 @@ run.onclick = async () => {
   }
 };
 async function adapters(external: Workbook) {
+  const { OnlineExcel: ReactExcel } = await import("onlineexcel/react");
+  const { createElement, StrictMode } = await import("react");
+  const { createRoot } = await import("react-dom/client");
   const parent = document.querySelector("#frameworks")!;
   const reactHost = document.createElement("div");
   reactHost.className = "framework";
@@ -321,6 +317,9 @@ async function adapters(external: Workbook) {
   react.unmount();
   await rejected(owned.getMetadata(), "DISPOSED");
   reactHost.remove();
+
+  const { OnlineExcel: VueExcel } = await import("onlineexcel/vue");
+  const { createApp, h, shallowRef, nextTick } = await import("vue");
   const vueHost = document.createElement("div");
   vueHost.className = "framework";
   parent.append(vueHost);

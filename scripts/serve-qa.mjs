@@ -27,6 +27,10 @@ const server = createServer(async (request, response) => {
     const pathname = decodeURIComponent(
       new URL(request.url, "http://localhost").pathname,
     );
+    if (pathname === "/favicon.ico") {
+      response.writeHead(204).end();
+      return;
+    }
     if (pathname === "/qa") {
       response.setHeader("Content-Type", "text/html");
       response.end(html);
@@ -60,6 +64,7 @@ const server = createServer(async (request, response) => {
     response.end("Not found");
   }
 });
-server.listen(5174, "127.0.0.1", () =>
-  console.log("Built-package QA: http://127.0.0.1:5174/qa"),
+const host = process.env.OE_QA_HOST || "127.0.0.1";
+server.listen(5174, host, () =>
+  console.log(`Built-package QA: http://${host}:5174/qa`),
 );

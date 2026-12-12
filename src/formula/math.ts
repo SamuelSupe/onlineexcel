@@ -5,6 +5,7 @@ import {
   error,
   finite,
   flatten,
+  forEachNumber,
   isArray,
   isError,
   number,
@@ -234,20 +235,28 @@ for (const name of [
             count++;
       return count;
     }
+    if (name === "SUM" || name === "AVERAGE" || name === "SUMSQ") {
+      let total = 0,
+        count = 0;
+      forEachNumber(a, (n) => {
+        total += name === "SUMSQ" ? n * n : n;
+        count++;
+      });
+      if (name === "AVERAGE") return count ? total / count : error("#DIV/0!");
+      return total;
+    }
+    if (name === "MIN" || name === "MAX" || name === "PRODUCT") {
+      let result: number | undefined;
+      forEachNumber(a, (n) => {
+        if (result === undefined) result = n;
+        else if (name === "PRODUCT") result *= n;
+        else
+          result = name === "MIN" ? Math.min(result, n) : Math.max(result, n);
+      });
+      return name === "PRODUCT" ? finite(result ?? 0) : (result ?? 0);
+    }
     const ns = numbers(a);
-    if (name === "SUM") return sum(ns);
-    if (name === "SUMSQ") return sum(ns.map((n) => n * n));
-    if (name === "COUNT") return ns.length;
-    if (name === "PRODUCT")
-      return ns.length ? finite(ns.reduce((x, y) => x * y, 1)) : 0;
-    if (name === "MIN" || name === "MAX")
-      return ns.length
-        ? ns.reduce((x, y) =>
-            name === "MIN" ? Math.min(x, y) : Math.max(x, y),
-          )
-        : 0;
     if (!ns.length) return error("#DIV/0!");
-    if (name === "AVERAGE") return mean(ns);
     if (name === "MEDIAN") {
       ns.sort((a, b) => a - b);
       const i = Math.floor(ns.length / 2);

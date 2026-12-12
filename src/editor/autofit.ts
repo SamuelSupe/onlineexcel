@@ -3,6 +3,7 @@ import type { Command, Rect, SheetMeta } from "../core/types";
 import { contains } from "../core/address";
 import { formatValue } from "../core/format";
 import { DEFAULT_COLUMN, DEFAULT_ROW } from "./geometry";
+import { applyCellFont, cellLines } from "./cell-style";
 
 export async function autoFit(
   workbook: Workbook,
@@ -47,31 +48,22 @@ export async function autoFit(
         sheet.merges.some((merge) => contains(merge, cell.row, cell.column))
       )
         continue;
-      const style = cell.style,
-        fontSize = ((style.fontSize ?? 10) * 4) / 3;
-      ctx.font = `${style.italic ? "italic " : ""}${style.bold ? "600 " : ""}${fontSize}px ${style.fontFamily ?? "Arial, sans-serif"}`;
-      const lines = formatValue(cell.value, style, dateSystem).split("\n");
-      let size: number;
-      if (axis === "column")
-        size =
-          Math.max(...lines.map((line) => ctx.measureText(line).width)) + 18;
-      else {
-        let count = 0;
-        const width = (sheet.columnWidths[cell.column] ?? DEFAULT_COLUMN) - 16;
-        for (const original of lines) {
-          let line = "";
-          count++;
-          if (style.wrap)
-            for (const char of original) {
-              if (line && ctx.measureText(line + char).width > width) {
-                count++;
-                line = "";
-              }
-              line += char;
-            }
-        }
-        size = count * fontSize * 1.35 + 6;
-      }
+      const style = cell.displayStyle ?? cell.style,
+        fontSize = applyCellFont(ctx, style),
+        lines = cellLines(
+          ctx,
+          formatValue(cell.value, style, dateSystem),
+          axis === "row" && style.wrap
+            ? (sheet.columnWidths[cell.column] ?? DEFAULT_COLUMN) - 16
+            : undefined,
+        );
+      const size =
+        axis === "column"
+          ? lines.reduce(
+              (max, line) => Math.max(max, ctx.measureText(line).width),
+              0,
+            ) + 18
+          : lines.length * fontSize * 1.35 + 6;
       const index = axis === "row" ? cell.row : cell.column;
       sizes.set(index, Math.max(sizes.get(index) ?? 0, size));
     }

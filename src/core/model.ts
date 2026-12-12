@@ -29,10 +29,10 @@ import {
   conditionalStyle,
   checkProtection,
 } from "./rules";
-import { filterText } from "./queries";
+import { filterPredicate, readableSheet } from "./queries";
 import { FormulaEngine } from "../formula/engine";
 
-import { compare, isError } from "../formula/values";
+import { isError } from "../formula/values";
 import { executeCommand, validName } from "./commands";
 import { SnapshotReader } from "./snapshot";
 export interface SheetState {
@@ -42,6 +42,7 @@ export interface SheetState {
 interface CellPatch {
   before?: Cell;
   after?: Cell;
+  contentChanged: boolean;
 }
 interface HistoryEntry {
   styleCount: number;
@@ -52,6 +53,7 @@ interface HistoryEntry {
   beforeNames: Record<string, NamedRange>;
   afterNames: Record<string, NamedRange>;
   rebuild: boolean;
+  formulasChanged?: boolean;
 }
 const copy = <T>(value: T): T => structuredClone(value);
 
@@ -238,23 +240,20 @@ export class WorkbookModel {
       patches = new Map();
       this.active.cells.set(sheet.meta.id, patches);
     }
-    let patch = patches.get(key);
-    if (!patch) {
-      patch = { before: sheet.cells.get(key) };
-      patches.set(key, patch);
-    }
-    if (
-      cell &&
-      (cell.formula ||
-        (cell.value !== null && cell.value !== undefined) ||
-        cell.style)
-    ) {
-      sheet.cells.set(key, cell);
+    const formulaChanged = previous?.formula !== cell?.formula;
+    if (formulaChanged) this.active.formulasChanged = true;
+    const contentChanged =
+      formulaChanged || (previous?.value ?? null) !== (cell?.value ?? null);
+    const patch = patches.get(key);
+    if (patch) {
+      // A copy or sort can observe intermediate values even if a later write restores them.
+      patch.contentChanged ||= contentChanged;
       patch.after = cell;
     } else {
-      sheet.cells.delete(key);
-      patch.after = undefined;
+      patches.set(key, { before: previous, after: cell, contentChanged });
     }
+    if (cell) sheet.cells.set(key, cell);
+    else sheet.cells.delete(key);
   }
   validateArea(sheet: SheetState, range: Rect): void {
     validateRect(range);
@@ -320,42 +319,45 @@ export class WorkbookModel {
       rebuild: false,
     });
   }
-  private changedCells(
+  private calculationChanges(
     entry: HistoryEntry,
-  ): { sheetId: string; key: number }[] {
+  ): { sheetId: string; key: number }[] | undefined {
+    if (entry.rebuild) return;
     const changed: { sheetId: string; key: number }[] = [];
     for (const [sheetId, patches] of entry.cells)
-      for (const key of patches.keys()) changed.push({ sheetId, key });
+      for (const [key, patch] of patches) {
+        if (!patch.contentChanged) continue;
+        // Large value imports are handled by range instead of queuing every input.
+        if (changed.length === 5000) return;
+        changed.push({ sheetId, key });
+      }
     return changed;
   }
   private recalculate(
     entry: HistoryEntry,
   ): Map<string, Set<number>> | undefined {
-    // Bulk edits invalidate enough dependencies that rebuilding is cheaper than indexing each cell.
-    const changedCount = [...entry.cells.values()].reduce(
-      (n, patches) => n + patches.size,
-      0,
-    );
-    const rebuild = entry.rebuild || changedCount > 5000;
-    const updates = rebuild
-      ? undefined
-      : new Map(
+    const changed = this.calculationChanges(entry);
+    const updates = changed
+      ? new Map(
           this.sheets
             .filter((sheet) => !!sheet.meta.filter)
             .map((sheet) => [sheet.meta.id, new Set<number>()]),
-        );
+        )
+      : undefined;
     this.filterUpdates = updates;
     try {
-      if (rebuild) this.engine.rebuild();
-      else {
-        const changed = this.changedCells(entry);
+      if (!changed) {
+        if (entry.rebuild || entry.formulasChanged) this.engine.rebuild();
+        else this.engine.invalidateRanges(this.changedBounds(entry));
+      } else {
         this.engine.invalidate(changed);
-        for (const { sheetId, key } of changed)
-          this.engine.updateFormula(
-            sheetId,
-            key,
-            this.sheet(sheetId).cells.get(key)?.formula,
-          );
+        if (entry.formulasChanged)
+          for (const { sheetId, key } of changed)
+            this.engine.updateFormula(
+              sheetId,
+              key,
+              this.sheet(sheetId).cells.get(key)?.formula,
+            );
       }
       this.engine.recalculate();
     } finally {
@@ -496,11 +498,8 @@ export class WorkbookModel {
       throw e;
     }
   }
-  private change(
-    entry: HistoryEntry,
-    source: ChangeEvent["source"],
-  ): ChangeEvent {
-    const changes = new Map<string, Rect | undefined>();
+  private changedBounds(entry: HistoryEntry): Map<string, Rect> {
+    const changes = new Map<string, Rect>();
     for (const [id, patches] of entry.cells) {
       let r1 = Infinity,
         c1 = Infinity,
@@ -516,6 +515,13 @@ export class WorkbookModel {
       }
       if (patches.size) changes.set(id, { r1, c1, r2, c2 });
     }
+    return changes;
+  }
+  private change(
+    entry: HistoryEntry,
+    source: ChangeEvent["source"],
+  ): ChangeEvent {
+    const changes: Map<string, Rect | undefined> = this.changedBounds(entry);
     for (const id of entry.metadata.keys()) changes.set(id, undefined);
     return {
       revision: this.revision,
@@ -587,44 +593,53 @@ export class WorkbookModel {
         ? updates?.get(sheet.meta.id)
         : undefined;
       if (changedRows && !changedRows.size) continue;
-      const lists = new Map(
-        filter.rules
-          .filter((rule) => rule.operator === "in")
-          .map((rule) => [
-            rule.column,
-            new Set(rule.values.map((value) => value.toLowerCase())),
-          ]),
-      );
-      const matches = (r: number) =>
-        filter.rules.every((rule) => {
-          const value = this.engine.get(sheet.meta.id, keyOf(r, rule.column));
-          if (rule.operator === "in")
-            return lists.get(rule.column)!.has(filterText(value).toLowerCase());
-          if (isError(value)) return false;
-          if (rule.operator === "contains")
-            return String(value ?? "")
-              .toLowerCase()
-              .includes(String(rule.value ?? "").toLowerCase());
-          const order = compare(value, rule.value);
-          return rule.operator === "eq"
-            ? order === 0
-            : rule.operator === "neq"
-              ? order !== 0
-              : rule.operator === "gt"
-                ? order > 0
-                : rule.operator === "lt"
-                  ? order < 0
-                  : rule.operator === "gte"
-                    ? order >= 0
-                    : order <= 0;
-        });
-      if (changedRows) {
-        const hidden = new Set(sheet.meta.filteredRows ?? []);
-        for (const r of changedRows) {
-          if (matches(r)) hidden.delete(r);
-          else hidden.add(r);
+      if (!filter.rules.length) {
+        sheet.meta.filteredRows = [];
+        continue;
+      }
+      const tests = filter.rules.map((rule) => ({
+        column: rule.column,
+        test: filterPredicate(rule),
+      }));
+      const matches = (row: number) => {
+        for (const { column, test } of tests) {
+          const key = keyOf(row, column);
+          if (
+            !test(
+              this.engine.cellValue(sheet.meta.id, key, sheet.cells.get(key)),
+            )
+          )
+            return false;
         }
-        sheet.meta.filteredRows = [...hidden].sort((a, b) => a - b);
+        return true;
+      };
+      if (changedRows?.size === 1) {
+        // filteredRows is sorted. Most edits leave the row on the same side of the filter.
+        const [row] = changedRows;
+        const hidden = (sheet.meta.filteredRows ??= []);
+        let lo = 0,
+          hi = hidden.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (hidden[mid] < row) lo = mid + 1;
+          else hi = mid;
+        }
+        if (matches(row)) {
+          if (hidden[lo] === row) hidden.splice(lo, 1);
+        } else if (hidden[lo] !== row) hidden.splice(lo, 0, row);
+      } else if (changedRows) {
+        // Merge the changed rows into the sorted result without re-sorting the whole sheet.
+        const previous = sheet.meta.filteredRows ?? [];
+        const hidden: number[] = [];
+        let i = 0;
+        for (const row of [...changedRows].sort((a, b) => a - b)) {
+          while (i < previous.length && previous[i] < row)
+            hidden.push(previous[i++]);
+          if (previous[i] === row) i++;
+          if (!matches(row)) hidden.push(row);
+        }
+        while (i < previous.length) hidden.push(previous[i++]);
+        sheet.meta.filteredRows = hidden;
       } else {
         const hidden: number[] = [];
         for (let r = filter.range.r1 + 1; r <= filter.range.r2; r++)
@@ -634,34 +649,27 @@ export class WorkbookModel {
     }
   }
   region(sheetId: string, range: Rect): Region {
-    const sheet = this.sheet(sheetId);
-    this.validateArea(sheet, range);
-    if ((range.r2 - range.r1 + 1) * (range.c2 - range.c1 + 1) > 200_000)
-      throw new Error(
-        "Read regions are limited to 200,000 cells; request chunks",
-      );
+    const sheet = readableSheet(this, sheetId, range);
     const cells: Region["cells"] = [];
     for (let r = range.r1; r <= range.r2; r++)
       for (let c = range.c1; c <= range.c2; c++) {
         const key = keyOf(r, c),
           cell = sheet.cells.get(key),
-          value = this.engine.get(sheetId, key);
-        if (cell || value !== null)
+          value = this.engine.cellValue(sheetId, key, cell);
+        if (cell || value !== null) {
+          const style = this.styles[cell?.style ?? 0] ?? {};
           cells.push({
             row: r,
             column: c,
             value,
             formula: cell?.formula,
-            style: this.styles[cell?.style ?? 0] ?? {},
-            displayStyle: conditionalStyle(
-              sheet.meta,
-              r,
-              c,
-              value,
-              this.styles[cell?.style ?? 0] ?? {},
-            ),
+            style,
+            displayStyle: sheet.meta.conditionalFormats?.length
+              ? conditionalStyle(sheet.meta, r, c, value, style)
+              : undefined,
             spill: this.engine.spillOwner(sheetId, key),
           });
+        }
       }
     return { range, cells, revision: this.revision };
   }
@@ -699,7 +707,7 @@ export class WorkbookModel {
       version: 1,
       sheets: this.sheets.map((s) => ({
         ...copy(s.meta),
-        cells: [...s.cells].map(([key, cell]) => [key, { ...cell }]),
+        cells: Array.from(s.cells, ([key, cell]) => [key, { ...cell }]),
       })),
       styles: copy(this.styles),
       names: copy(this.names),

@@ -239,10 +239,21 @@ export function executeStructural(
         { length: Math.max(0, command.range.r2 - start + 1) },
         (_, i) => start + i,
       );
+    // Resolve the primary key once per row. Only read tie-breakers when needed.
+    const primary = command.keys[0],
+      values = rows.map((row) =>
+        model.engine.get(sheet.meta.id, keyOf(row, primary.column)),
+      );
     rows.sort((a, b) => {
       for (const sort of command.keys) {
-        const x = model.engine.get(sheet.meta.id, keyOf(a, sort.column)),
-          y = model.engine.get(sheet.meta.id, keyOf(b, sort.column));
+        const x =
+            sort === primary
+              ? values[a - start]
+              : model.engine.get(sheet.meta.id, keyOf(a, sort.column)),
+          y =
+            sort === primary
+              ? values[b - start]
+              : model.engine.get(sheet.meta.id, keyOf(b, sort.column));
         const cmp = isError(x)
           ? isError(y)
             ? 0
@@ -254,6 +265,7 @@ export function executeStructural(
       }
       return a - b;
     });
+    if (rows.every((row, index) => row === start + index)) return;
     const originals = new Map(model.cellsInRange(sheet, command.range));
     const destinations = new Int32Array(rows.length);
     for (let i = 0; i < rows.length; i++)
@@ -268,6 +280,7 @@ export function executeStructural(
         c = columnOf(key);
       if (from < start) continue;
       const to = destinations[from - start];
+      if (to === from) continue;
       model.setCell(
         sheet,
         keyOf(to, c),
